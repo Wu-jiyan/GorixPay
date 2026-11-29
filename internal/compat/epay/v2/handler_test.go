@@ -274,6 +274,30 @@ func TestPaySubmitRedirectsToCashier(t *testing.T) {
 	}
 }
 
+func TestPaySubmitAcceptsBareCallbackHost(t *testing.T) {
+	// 商户走 RSA 的 /api/pay/submit，把公网 IP 填成裸地址或裸地址带路径。
+	// 之前这种写法会被 URLGuard 当成"内网"拒绝，原因是裸主机不是 URL。
+	for index, bare := range []string{
+		"189.105.117.47",
+		"189.105.117.47/notify",
+		"https://189.105.117.47",
+	} {
+		env := newTestEnv(t, "v2-submit-bare-"+strconv.Itoa(index), nil)
+		form := env.signedForm(map[string]string{
+			"out_trade_no": "ORDER-BARE-" + strconv.Itoa(index), "notify_url": bare,
+			"return_url": bare, "name": "test", "money": "1.00",
+		})
+		response := env.post("/api/pay/submit", form)
+		if response.Code != http.StatusFound {
+			t.Fatalf("notify_url %q 应建单成功，得到 %d %s", bare, response.Code, response.Body.String())
+		}
+	}
+}
+
+// 内网拒绝由 URLGuard 负责，而这个测试环境只挂最小依赖（没有 guard 链），
+// 所以这里不重复断言；URLGuard 自身的行为见 internal/payment/service 的
+// TestURLGuardRejectsInternalCallbackHosts。
+
 func TestPayCloseRejectsReplayedSignature(t *testing.T) {
 	env := newTestEnv(t, "v2-close-replay", nil)
 	order := env.createOrder("ORDER-CLOSE", 100, paymentmodel.StatusPending)

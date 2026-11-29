@@ -526,6 +526,9 @@ func (service *Service) createCommand(req *request, amount int64, requireClientI
 	if requireClientIP && net.ParseIP(clientIP) == nil {
 		return paymentservice.CreateCommand{}, options, errorf(-1, "用户IP地址不合法")
 	}
+	// return_url 同样补协议：URLGuard 会同时检查它，裸地址在这里补过，
+	// 商户看到的提示才不会前后不一致。
+	returnURL := netguard.FillCallbackScheme(req.value("return_url"))
 	return paymentservice.CreateCommand{
 		MerchantID:  req.merchant.ID,
 		OutTradeNo:  outTradeNo,
@@ -533,7 +536,7 @@ func (service *Service) createCommand(req *request, amount int64, requireClientI
 		Name:        name,
 		Amount:      amount,
 		NotifyURL:   notifyURL,
-		ReturnURL:   req.value("return_url"),
+		ReturnURL:   returnURL,
 		ClientIP:    clientIP,
 		Buyer:       options.SubOpenID,
 		Attach:      req.value("param"),

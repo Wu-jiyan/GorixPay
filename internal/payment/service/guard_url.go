@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/url"
 	"strings"
 
@@ -36,7 +37,14 @@ const (
 )
 
 func (guard URLGuard) Check(_ context.Context, command CreateCommand) error {
-	for _, raw := range []string{command.NotifyURL, command.ReturnURL} {
+	// 提示里带上字段名与被拒的主机：商户填的地址和我们判定的地址能对上，
+	// 客服一眼就能看出差在哪（占位截图、复制粘贴、多打一个字符，或者
+	// 出问题的是 return_url 而不是 notify_url）。
+	for _, target := range []struct{ field, value string }{
+		{"notify_url", command.NotifyURL},
+		{"return_url", command.ReturnURL},
+	} {
+		raw := target.value
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
@@ -45,13 +53,42 @@ func (guard URLGuard) Check(_ context.Context, command CreateCommand) error {
 		filled := netguard.FillCallbackScheme(raw)
 		parsed, err := url.Parse(filled)
 		if err != nil {
-			return Rejection{Reason: urlReasonScheme}
+			reason := urlReasonScheme + " [" + target.field + "]"
+			logCallbackRejection(raw, filled, reason)
+			return Rejection{Reason: reason}
 		}
 		if err := netguard.ValidateURLWith(parsed, guard.AllowPrivate); err != nil {
-			return Rejection{Reason: reasonForCallbackError(err)}
+			reason := reasonForCallbackError(err) +
+				" [本次提交的 " + target.field + "：" + displayHost(parsed) + "]"
+			logCallbackRejection(raw, filled, reason)
+			return Rejection{Reason: reason}
 		}
 	}
 	return nil
+}
+
+// displayHost is the part of a rejected URL that identifies the target without
+// echoing a token that may sit in the query string.
+func displayHost(parsed *url.URL) string {
+	if parsed == nil {
+		return ""
+	}
+	host := parsed.Host
+	if host == "" {
+		return parsed.Scheme + ":（无主机）"
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + host
+}
+
+// logCallbackRejection records what was actually submitted. Without this the only
+// evidence of a refusal is the merchant's screenshot, and "I filled in the right
+// address" cannot be checked against anything.
+func logCallbackRejection(raw, filled, reason string) {
+	slog.Warn("callback url rejected",
+		"raw", raw,
+		"normalized", filled,
+		"reason", reason,
+	)
 }
 
 // reasonForCallbackError maps a netguard refusal onto the sentence that tells the

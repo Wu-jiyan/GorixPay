@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -57,8 +58,8 @@ func TestURLGuardExplainsWhatIsWrong(t *testing.T) {
 		if !errors.As(err, &refused) {
 			t.Fatalf("%q 应被拒，得到 %v", target, err)
 		}
-		if refused.Reason != wantReason {
-			t.Fatalf("%q 的提示 = %q，应为 %q", target, refused.Reason, wantReason)
+		if !strings.HasPrefix(refused.Reason, wantReason) {
+			t.Fatalf("%q 的提示 = %q，应以 %q 开头", target, refused.Reason, wantReason)
 		}
 	}
 }

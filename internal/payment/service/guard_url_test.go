@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	paymentmodel "gorixpay/internal/payment/model"
@@ -27,8 +28,8 @@ func TestURLGuardRejectsInternalCallbackHosts(t *testing.T) {
 			Amount: 100, NotifyURL: target,
 		})
 		var refused Rejection
-		if !errors.As(err, &refused) || refused.Reason != URLGuardReason {
-			t.Fatalf("notify_url %q: err=%v, want rejection %q", target, err, URLGuardReason)
+		if !errors.As(err, &refused) || !strings.HasPrefix(refused.Reason, URLGuardReason) {
+			t.Fatalf("notify_url %q: err=%v, want rejection starting with %q", target, err, URLGuardReason)
 		}
 	}
 
