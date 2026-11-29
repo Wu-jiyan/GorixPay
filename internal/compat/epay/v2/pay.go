@@ -16,6 +16,7 @@ import (
 	paymentmodel "gorixpay/internal/payment/model"
 	paymentorchestrator "gorixpay/internal/payment/orchestrator"
 	paymentservice "gorixpay/internal/payment/service"
+	"gorixpay/internal/platform/netguard"
 	pluginpayment "gorixpay/internal/plugin/payment"
 
 	"github.com/google/uuid"
@@ -494,6 +495,9 @@ func (service *Service) createCommand(req *request, amount int64, requireClientI
 	if notifyURL == "" {
 		return paymentservice.CreateCommand{}, options, errorf(-1, "通知地址(notify_url)不能为空")
 	}
+	// 裸主机/IP 不带协议也照收：商户把 189.105.117.47/notify 填进通知地址是常事，
+	// 补成 https:// 之后才有办法回调。
+	notifyURL = netguard.FillCallbackScheme(notifyURL)
 	name := req.value("name")
 	if name == "" {
 		return paymentservice.CreateCommand{}, options, errorf(-1, "商品名称(name)不能为空")

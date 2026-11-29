@@ -156,6 +156,8 @@ V2 响应签名另由 PHP `openssl_verify` 独立验证：`TestV2ResponseSignatu
 | D11 | V2 增加重放保护（`pay/refund`、`pay/close`、`transfer/*`） | 上游没有防重放；这是为了堵住签名重放刷单，不影响正常调用 |
 | D12 | `return_url` 自带 query 时，我们同样用 `&` 追加签名参数 | 与上游一致（`functions.php:525-530`）；这会让商户自己的参数进入 `$_GET` 并破坏 `verifyReturn()`，上游也是同样行为，测试里注释说明而不"修好"它 |
 | D13 | `act=query` 的 `type`/`account` 来自商户结算资料（`merchants.settle_type/settle_account`），未设置时 `0`/空串 | 对应上游 `pre_user.settle_id/account`，商户在「账户资料」里填；`username` 仍用登录名，上游是开户名 |
+| D14 | `notify_url` / `return_url` 缺协议时补 `https://` 后接受（`submit`、`mapi`、`pay/create` 三条入口一致） | 上游 `is_url()`（`functions.php:1529`）直接回「格式不正确」。商户把 `189.105.117.47` 或 `host/path` 填进「通知地址」是常见填法，报格式错他们改不对；补全后的值仍要过 `URLGuard` 的 SSRF 判断，安全性不变。见 `TestV1MapiNormalizesBareNotifyHost`、`TestCreateNormalizesBareHostCallback` |
+| D15 | 回调地址被拒时，提示按原因分开：缺协议、协议不支持、带账号密码、真内网各一句 | 上游只有一句「格式不正确」。起因是客户把公网 IP 填成裸地址，却被告知「不允许指向本机或内网地址」，完全无法自救 |
 
 ## 不在这一层验证的部分
 

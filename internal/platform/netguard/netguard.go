@@ -50,6 +50,85 @@ type Options struct {
 // ErrBlockedTarget reports a URL or resolved address that the guard rejected.
 var ErrBlockedTarget = errors.New("outbound request target is not allowed")
 
+// Reasons a callback URL is refused. They wrap ErrBlockedTarget so existing
+// callers that only check `errors.Is(err, ErrBlockedTarget)` keep working, while
+// the payment guard can tell the merchant what to actually fix: "you forgot
+// https://" and "you pointed at 127.0.0.1" are very different problems, and
+// reporting both as "internal address" leaves them with no way to act.
+var (
+	ErrMissingScheme       = fmt.Errorf("%w: callback url has no scheme", ErrBlockedTarget)
+	ErrUnsupportedScheme   = fmt.Errorf("%w: scheme must be http or https", ErrBlockedTarget)
+	ErrEmbeddedCredentials = fmt.Errorf("%w: callback url embeds credentials", ErrBlockedTarget)
+	ErrMissingHost         = fmt.Errorf("%w: callback url has no host", ErrBlockedTarget)
+)
+
+// FillCallbackScheme turns what a merchant typed into an absolute URL by filling
+// in a missing scheme. It does NOT apply the SSRF rules — the caller decides
+// whether to validate strictly or with AllowPrivate relaxed.
+//
+// Merchants routinely type a bare host or IP ("189.105.117.47/notify") into a
+// field labelled 通知地址; without a scheme that string is not a URL at all, so the
+// stored value could never be called back.
+func FillCallbackScheme(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "//") {
+		return "https:" + trimmed
+	}
+	if strings.Contains(trimmed, "://") {
+		return trimmed
+	}
+	// "javascript:alert(1)" / "file:/etc/passwd" 自带协议，补 https 只会把错误搞成
+	// 解析失败。交给后面的协议判断去拒绝，商户才知道是协议用错了。
+	if startsWithScheme(trimmed) {
+		return trimmed
+	}
+	return "https://" + trimmed
+}
+
+// startsWithScheme reports whether the string begins with an RFC 3986 scheme,
+// excluding the "host:port" shape (localhost:8080/cb) which is a host, not a scheme.
+func startsWithScheme(value string) bool {
+	index := strings.Index(value, ":")
+	if index <= 0 {
+		return false
+	}
+	head := value[:index]
+	for position, letter := range head {
+		switch {
+		case letter >= 'a' && letter <= 'z', letter >= 'A' && letter <= 'Z':
+		case position > 0 && (letter >= '0' && letter <= '9' || letter == '+' || letter == '-' || letter == '.'):
+		default:
+			return false
+		}
+	}
+	rest := value[index+1:]
+	if rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+		// 冒号后是数字：host:port
+		return false
+	}
+	return true
+}
+
+// NormalizeCallbackURL returns a canonical http(s) URL after applying both the
+// scheme fill and the strict SSRF rules. An empty input returns empty, no error.
+func NormalizeCallbackURL(raw string) (string, error) {
+	filled := FillCallbackScheme(raw)
+	if filled == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(filled)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrBlockedTarget, err)
+	}
+	if err := ValidateURLWith(parsed, false); err != nil {
+		return "", err
+	}
+	return parsed.String(), nil
+}
+
 // Client returns an HTTP client that refuses non-public destinations.
 func Client(options Options) *http.Client {
 	timeout := options.Timeout
@@ -102,14 +181,14 @@ func ValidateURLWith(target *url.URL, allowPrivate bool) error {
 	}
 	scheme := strings.ToLower(target.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("%w: scheme %q", ErrBlockedTarget, target.Scheme)
+		return fmt.Errorf("%w: %q", ErrUnsupportedScheme, target.Scheme)
 	}
 	if target.User != nil {
-		return fmt.Errorf("%w: embedded credentials", ErrBlockedTarget)
+		return ErrEmbeddedCredentials
 	}
 	host := target.Hostname()
 	if host == "" {
-		return fmt.Errorf("%w: missing host", ErrBlockedTarget)
+		return ErrMissingHost
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		// Link-local and metadata addresses stay blocked even when loopback and

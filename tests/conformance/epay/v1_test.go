@@ -59,6 +59,13 @@ package epayconformance
 //	  鉴权（每个 act 仍校验各自的 pid/key 或系统签名），见 TestV1APIAcceptsPostParameters。
 //	  submit.php 的"只读一组"规则不在此列：它按上游严格实现（见
 //	  TestV1SubmitReadsOneParameterGroup）。
+//
+//	兼容性偏差 D10: notify_url / return_url 缺协议时补 https:// 后接受，上游 is_url()
+//	  直接拒（Epay/includes/functions.php:1529）。理由：商户把 189.105.117.47 或
+//	  host/path 填进「通知地址」是常见填法，报「格式不正确」他们也改不对，而补全后
+//	  的值仍然要过 SSRF 判断（URLGuard），安全性不变。见
+//	  TestV1MapiNormalizesBareNotifyHost 与 internal/payment/service 的
+//	  TestCreateNormalizesBareHostCallback。
 
 import (
 	"crypto/md5"
@@ -373,7 +380,8 @@ func TestV1MapiValidatesParameters(t *testing.T) {
 		{"non-numeric-money", "", map[string]string{"money": "abc"}, "金额不合法", "Pay.php:320"},
 		{"zero-money", "", map[string]string{"money": "0"}, "金额不合法", "Pay.php:320"},
 		{"bad-clientip", "", map[string]string{"clientip": "not-an-ip"}, "用户IP地址不合法", "Pay.php:321"},
-		{"bad-notify-url", "", map[string]string{"notify_url": "merchant.example/notify"}, "通知地址(notify_url)格式不正确", "Pay.php:322"},
+		// 偏差 D10：裸主机现在补 https:// 后接受，所以这里换成真正无法补全的写法。
+		{"bad-notify-url", "", map[string]string{"notify_url": "not a url at all"}, "通知地址(notify_url)格式不正确", "Pay.php:322"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -396,6 +404,38 @@ func TestV1MapiValidatesParameters(t *testing.T) {
 			}
 			forbidKeys(t, body, "trade_no")
 		})
+	}
+}
+
+// TestV1MapiNormalizesBareNotifyHost pins 偏差 D10: a notify_url without a scheme
+// is filled in with https:// instead of being refused. Merchants type an IP or a
+// bare host into 通知地址 all the time, and 上游 is_url() refusing it with
+// 「格式不正确」 leaves them with nothing to act on.
+func TestV1MapiNormalizesBareNotifyHost(t *testing.T) {
+	env := newEnvironment(t)
+	for _, bare := range []string{
+		"189.105.117.47",
+		"189.105.117.47/notify",
+		"merchant.example/notify",
+	} {
+		values := env.signedValues("V1-BARE-"+randomSuffix(t), map[string]string{
+			"type": "alipay", "notify_url": bare, "return_url": bare,
+		})
+		_, body := env.form("/mapi.php", values)
+		if code := intOf(t, body["code"]); code != 1 {
+			t.Fatalf("notify_url %q 应被接受，得到 %v", bare, body)
+		}
+	}
+	// 补全只解决「缺协议」，不是万能放行：不像地址的字符串仍然拒。
+	// 内网判断在 URLGuard（internal/payment/service），这个 conformance 环境不挂
+	// 那道 guard，所以不在这里断言。
+	values := env.signedValues("V1-GARBAGE-"+randomSuffix(t), map[string]string{
+		"type": "alipay", "notify_url": "not a url at all",
+	})
+	if _, body := env.form("/mapi.php", values); intOf(t, body["code"]) != -1 {
+		t.Fatalf("垃圾 notify_url 应被拒，得到 %v", body)
+	} else if msg := mustString(t, body["msg"]); msg != "通知地址(notify_url)格式不正确" {
+		t.Fatalf("垃圾 notify_url 提示 = %q", msg)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	paymentmodel "gorixpay/internal/payment/model"
+	"gorixpay/internal/platform/netguard"
 	"gorixpay/internal/settings"
 
 	"github.com/google/uuid"
@@ -129,6 +130,10 @@ func (service *Service) WithGuards(guards ...Guard) *Service {
 }
 
 func (service *Service) Create(ctx context.Context, command CreateCommand) (paymentmodel.Order, bool, error) {
+	// 先把 notify_url / return_url 补全成完整的 http(s) 地址再校验：商户经常在
+	// 「通知地址」里只填主机或 IP（189.105.117.47/notify），那不是 URL，落库之后
+	// 通知也发不出去。SSRF 判断仍交给 URLGuard，它带着 AllowPrivate 语义和分因提示。
+	command, _ = normalizeCallbackURLs(command)
 	if err := validateCommand(command); err != nil {
 		return paymentmodel.Order{}, false, err
 	}
@@ -200,6 +205,20 @@ func validateCommand(command CreateCommand) error {
 		return ErrInvalidCommand
 	}
 	return nil
+}
+
+// normalizeCallbackURLs fills in a missing scheme on notify_url / return_url so
+// the stored value is always a complete http(s) URL. It deliberately does not
+// apply the SSRF rules: URLGuard does that, with the AllowPrivate switch and the
+// merchant-facing messages it owns. An empty return_url stays empty.
+func normalizeCallbackURLs(command CreateCommand) (CreateCommand, error) {
+	command.NotifyURL = netguard.FillCallbackScheme(command.NotifyURL)
+	if strings.TrimSpace(command.ReturnURL) != "" {
+		command.ReturnURL = netguard.FillCallbackScheme(command.ReturnURL)
+	} else {
+		command.ReturnURL = ""
+	}
+	return command, nil
 }
 
 // amountWithinLimits applies the operator's per-order floor and ceiling

@@ -24,6 +24,7 @@ import (
 	paymentmodel "gorixpay/internal/payment/model"
 	paymentorchestrator "gorixpay/internal/payment/orchestrator"
 	paymentservice "gorixpay/internal/payment/service"
+	"gorixpay/internal/platform/netguard"
 	pluginpayment "gorixpay/internal/plugin/payment"
 
 	"github.com/gin-gonic/gin"
@@ -411,8 +412,15 @@ func commandFromRequest(ctx *gin.Context, merchantID string, mode requestMode) (
 	if mode == modeJSON && net.ParseIP(clientIP) == nil {
 		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, errors.New("用户IP地址不合法")
 	}
+	// 商户经常把裸主机或 IP（189.105.117.47/notify）填进「通知地址」。那不是 URL，
+	// 上游的 is_url() 也会拒，但报「格式不正确」同样没法自救 —— 这里先补 https://
+	// 再判定，让能用的地址直接可用。
+	notifyURL = netguard.FillCallbackScheme(notifyURL)
 	if !notifyURLPattern.MatchString(notifyURL) {
 		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, errors.New("通知地址(notify_url)格式不正确")
+	}
+	if strings.TrimSpace(returnURL) != "" {
+		returnURL = netguard.FillCallbackScheme(returnURL)
 	}
 	if mode == modePage && paymentType == "" {
 		// submit.php without a type goes to the cashier page, which owns the

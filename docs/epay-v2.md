@@ -63,6 +63,21 @@ sign = base64( SHA256withRSA(canonical, private_key) )
 
 失败：`{"code":-1,"msg":"..."}`。
 
+### 3.2.1 回调地址怎么写
+
+`notify_url` 与 `return_url` 必须是 http(s) 地址。**缺协议时我们补 `https://` 后照收**：`189.105.117.47`、`189.105.117.47/notify`、`merchant.example.com/cb` 都能建单。这是与上游 `is_url()` 的一处有意偏差（`docs/epay-compat-matrix.md` 的 D14），起因是商户把公网 IP 填成裸地址却被告知"指向内网"，根本改不对。
+
+补全之后仍要过 SSRF 判断：回环、私有网段、链路本地、云元数据（`169.254.169.254`）、CGNAT 一律拒绝。被拒时的提示按原因分开：
+
+| 提示 | 该改什么 |
+| --- | --- |
+| 通知地址必须以 http:// 或 https:// 开头… | 地址形状不对，补协议或用完整域名 |
+| 通知地址只支持 http:// 与 https://… | 用错协议（`ftp://`、`file:` 等） |
+| 通知地址不能带账号密码… | 去掉 URL 里的 `user:pass@` |
+| 通知地址或跳转地址不允许指向本机或内网地址 | 真的指向内网/本机，换公网地址 |
+
+商户回调服务器与平台同机/同内网时，需要开 `GORIXPAY_ALLOW_PRIVATE_NOTIFY_HOSTS=true`；云元数据地址即便开了也仍然拒绝。
+
 ### 3.3 查询与账户 `GET|POST /api.php`
 
 | act | 参数 | 说明 |
