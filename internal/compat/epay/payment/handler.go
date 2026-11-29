@@ -372,6 +372,15 @@ func commandFromRequest(ctx *gin.Context, merchantID string, mode requestMode) (
 	if strings.TrimSpace(name) == "" {
 		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, errors.New("商品名称(name)不能为空")
 	}
+	// name / param 会原样进入我们发给商户的回调。易支付签名串是 `k=v&k=v` 直接拼、
+	// 值不转义，所以值里带 & 就能"多出"一个参数，商户那边验签时会被注入。
+	// 拒绝是最省事也最有效的口径（真实商品名几乎不用 &）。
+	if err := validateCallbackSafeField("商品名称(name)", name); err != nil {
+		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, err
+	}
+	if err := validateCallbackSafeField("附加参数(param)", form.Get("param")); err != nil {
+		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, err
+	}
 	money := form.Get("money")
 	if strings.TrimSpace(money) == "" {
 		return paymentservice.CreateCommand{}, paymentorchestrator.StartOptions{}, errors.New("金额(money)不能为空")
@@ -439,6 +448,18 @@ func commandFromRequest(ctx *gin.Context, merchantID string, mode requestMode) (
 		Buyer:       options.SubOpenID,
 		Attach:      form.Get("param"),
 	}, options, nil
+}
+
+// validateCallbackSafeField refuses values that would break the Epay canonical
+// string. Params are joined as `k=v&k=v` with unescaped values, so an `&` inside
+// a value becomes a new top-level parameter once the merchant re-parses and
+// re-signs the notification — the injection primitive behind the public Epay
+// callback bypass (new-api #4279 / sub2api #7875).
+func validateCallbackSafeField(label, value string) error {
+	if strings.ContainsAny(value, "&\r\n") {
+		return fmt.Errorf("%s不能包含 & 或换行符", label)
+	}
+	return nil
 }
 
 func ParseAmount(value string) (int64, error) {

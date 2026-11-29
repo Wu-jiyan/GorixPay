@@ -66,6 +66,11 @@ package epayconformance
 //	  的值仍然要过 SSRF 判断（URLGuard），安全性不变。见
 //	  TestV1MapiNormalizesBareNotifyHost 与 internal/payment/service 的
 //	  TestCreateNormalizesBareHostCallback。
+//
+//	兼容性偏差 D16: name / param 里不允许出现 `&` 与换行。易支付签名串是 `k=v&k=v`
+//	  直接拼、值不转义，值里带 `&` 就等于多出一个顶层参数；这些值会原样进入我们发给
+//	  商户的回调，会在商户侧验签时被注入（公开的 new-api #4279 / sub2api #7875 就是
+//	  这条原语）。上游不校验，我们直接拒，拒绝比事后追账便宜。
 
 import (
 	"crypto/md5"
@@ -380,6 +385,10 @@ func TestV1MapiValidatesParameters(t *testing.T) {
 		{"non-numeric-money", "", map[string]string{"money": "abc"}, "金额不合法", "Pay.php:320"},
 		{"zero-money", "", map[string]string{"money": "0"}, "金额不合法", "Pay.php:320"},
 		{"bad-clientip", "", map[string]string{"clientip": "not-an-ip"}, "用户IP地址不合法", "Pay.php:321"},
+		// 偏差 D16：name/param 不许含 &。签名串值不转义，带 & 会给商户回调注入参数
+		// （new-api #4279 / sub2api #7875 的注入原语）。
+		{"name-with-ampersand", "", map[string]string{"name": "a&trade_status=TRADE_SUCCESS"}, "商品名称(name)不能包含 & 或换行符", "偏差 D16"},
+		{"param-with-ampersand", "", map[string]string{"param": "x&trade_status=TRADE_SUCCESS"}, "附加参数(param)不能包含 & 或换行符", "偏差 D16"},
 		// 偏差 D10：裸主机现在补 https:// 后接受，所以这里换成真正无法补全的写法。
 		{"bad-notify-url", "", map[string]string{"notify_url": "not a url at all"}, "通知地址(notify_url)格式不正确", "Pay.php:322"},
 	}

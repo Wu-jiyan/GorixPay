@@ -502,6 +502,14 @@ func (service *Service) createCommand(req *request, amount int64, requireClientI
 	if name == "" {
 		return paymentservice.CreateCommand{}, options, errorf(-1, "商品名称(name)不能为空")
 	}
+	// name / param 原样进入我们发给商户的回调，而签名串值不转义：值里带 & 会注入
+	// 额外参数（new-api #4279 / sub2api #7875 的注入原语）。
+	if strings.ContainsAny(name, "&\r\n") {
+		return paymentservice.CreateCommand{}, options, errorf(-1, "商品名称(name)不能包含 & 或换行符")
+	}
+	if param := req.value("param"); strings.ContainsAny(param, "&\r\n") {
+		return paymentservice.CreateCommand{}, options, errorf(-1, "附加参数(param)不能包含 & 或换行符")
+	}
 	paymentType := req.value("type")
 	if paymentType == "" && options.Method == "scan" {
 		// Pay.php:307-310 derives the wallet from the auth_code prefix.

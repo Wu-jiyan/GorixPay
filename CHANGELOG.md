@@ -4,6 +4,24 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.3.6] - 2026-11-29
+
+针对公开的易支付回调签名绕过（new-api #4279、sub2api #7875）做对等加固。
+
+### 回调安全
+- **通道回调参数白名单**：`/api/v1/payment/callback/epay/:channel_id` 只接受真实通知的固定 10 个字段（`pid` / `trade_no` / `out_trade_no` / `type` / `name` / `money` / `trade_status` / `param` / `sign` / `sign_type`），多一个就在验签之前拒掉，并打一条带通道 ID 与字段名的告警。
+  - 为什么必须这样挡：易支付签名串是 `k=v&k=v` 直接拼、值不转义（协议如此，改了所有商户验签都会失败）。这意味着参数值里能"藏"另一个参数 —— 只要伪造出的参数集合重排后与某个已知合法签名串逐字节相同，验签就会通过。公开的利用链是：下单时把成功标记塞进 `return_url` 的 query 拿到下单签名，再发一个把 `return_url` 截断、让 `&trade_status=TRADE_SUCCESS` 以裸 `&` 升为顶层参数的回调。
+  - 个别克隆平台会多带自己的字段，那种通道在配置里把 `allow_extra_notify_params` 设成 `true` 放行（每次都会留一条告警），避免默认口径把合法回调悄悄拒掉。
+- **下单字段禁 `&`**：`name` / `param` 里出现 `&` 或换行直接拒绝（V1 与 V2 两条链路一致）。这两个值原样进入我们发给商户的回调，带 `&` 就是给下游注入参数的原语。记为偏差 D16。
+
+### 已具备的防护（复核结论）
+本次逐一核对了回调入账链路，这些原本就有：`VerifyMD5`（恒定时间比较）、`pid` 与 `trade_status` 强校验、**金额与本地订单逐分比对**（`ErrAmountMismatch`）、**幂等**（`payment_callbacks.digest` 唯一 + `channel_trade_no` 唯一）、**状态 CAS**（`WHERE status IN (pending, processing)` + `RowsAffected`）、**渠道交易号冲突检测**、已支付重复回调只在交易号一致时幂等返回。上游下单走 `mapi.php` 拿 `pay_info`，下单签名不会出现在买家可见的 URL 里。
+
+### 测试
+- `TestEpayHandlerRejectsSmuggledCallbackParams`：携带 `return_url` / `notify_url` / `device` / `attach` 的回调全部被拒，订单保持 pending。
+- `TestEpayHandlerWhitelistCanBeRelaxedPerChannel`：`allow_extra_notify_params=true` 时，带额外字段且签名正确的回调能通过。
+- conformance 增加 `name-with-ampersand` / `param-with-ampersand` 两条。
+
 ## [2.3.5] - 2026-11-29
 
 继续追客户反馈的「填公网 IP 却提示指向内网」，这一版让提示能自证。
