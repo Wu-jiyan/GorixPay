@@ -4,6 +4,34 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.3.7] - 2026-12-08
+
+把渠道退款照着上游 PHP 源码逐字段校准了一遍，修掉 huifu 退款的两个字段错误。
+
+### 渠道退款
+- **huifu `req_date` 算错了**：原来取退款号的前八位（`AR202611`），那是我们自己的 `AR` 前缀加时间戳，前八位根本不是日期。上游 `huifu_plugin.php::refund()` / `refund_combine()` 都是 `'req_date' => date("Ymd")` —— 指的是**发起退款当天**。修正后取 `plugin.now().Format("20060102")`。这个字段错了，huifu 会直接拒单。
+- **huifu `org_req_seq_id` 取值**：改为明确要求原交易号（`request.TradeNo`），缺失时本地拒绝并给出可读原因，而不是让网关回一句「订单不存在」。上游这里是 `$order['trade_no']`，与我们的 `TradeNo` 同义。
+- **`org_req_date` 加了兜底**：正常取交易号前八位（我们自己生成的 `20060102150405` 时间戳前缀）；遇到渠道给的、或手填的非时间戳交易号，回退到当天，避免拼出非法日期。
+- **补齐直连模式的测试**：`refund()`（直连 `/v3/trade/payment/scanpay/refund`）与 `refund_combine()`（托管 `/v2/trade/hosting/payment/htRefund`）上游参数集完全相同，只差端点，所以走错端点只会在网关侧表现为「订单不存在」。原来只有托管分支有测试，直连分支是空的 —— 现在两条路各有一个用例钉住端点与字段。
+
+### 复核结论（无需改动）
+其余渠道与上游逐字段对过，均一致：
+
+| 渠道 | 上游关键字段 | 我们 |
+| --- | --- | --- |
+| alipay | `out_request_no` / `refund_amount` / `trade_no` | 一致（用 `out_trade_no`，是上游 `api_trade_no` 的等价物） |
+| jeepay | `mchRefundNo` / `payOrderId` / `refundAmount`（分） | 一致 |
+| qqpay | `out_refund_no` / `transaction_id` / `refund_fee`（分） | 一致 |
+| unionpay | `out_refund_no` / `transaction_id` / `total_fee` + `refund_fee` | 一致 |
+| wxpay → wechatpayv3 | `out_refund_no` / `transaction_id` / `refund_fee` | 一致 |
+| epay | `refund_no` / `api_trade_no` / `money` | 一致 |
+
+只有 huifu 在退款函数里发 `req_date`（全仓 60+ 个上游插件扫过，仅此一例），所以那个字段的口径错误也只影响它。
+
+### 测试
+- 新增 `TestRefundUsesDirectEndpointForNativeChannels`、`TestRefundRejectsMissingTradeNumber`、`TestOrgDateDerivesFromTradeNumberPrefix`
+- 修正 `TestRefundUsesHostingEndpointForHostedChannels`：它原来断言的是错误的 `req_date`（`AR202611`）
+
 ## [2.3.6] - 2026-11-29
 
 针对公开的易支付回调签名绕过（new-api #4279、sub2api #7875）做对等加固。
