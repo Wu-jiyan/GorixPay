@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue';
-import { NButton, NForm, NFormItem, NInput, NInputNumber, NModal, NPopconfirm, NSpace, NSwitch, NTag, NText, useMessage } from 'naive-ui';
+import { NButton, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NPagination, NPopconfirm, NSpace, NSpin, NSwitch, NTag, NText, useMessage } from 'naive-ui';
 import type { DataTableColumns, DataTableRowKey, SelectOption } from 'naive-ui';
 import { CloseOutline, DownloadOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5';
 import { adminApi } from '@/api';
@@ -577,7 +577,89 @@ onMounted(load);
         </n-grid>
       </n-form>
 
+      <!-- 窄屏：表格横向滚动 1470px，手机上只能看见「平台订单号」一列和右侧固定的
+           「操作」，中间金额/状态/时间全被推到视口外 —— 等于只有按钮没有信息。
+           所以窄屏换成一单一卡：金额和状态放最上，订单号其次，操作按钮收在卡底。 -->
+      <template v-if="isNarrow">
+        <n-spin :show="loading">
+          <n-empty v-if="rows.length === 0" description="暂无订单数据" size="small" style="padding: 32px 0" />
+          <div v-else class="order-list">
+            <div v-for="row in rows" :key="row.id" class="order-card">
+              <div class="order-head">
+                <span class="order-amount">{{ formatMoney(row.amount) }}</span>
+                <n-space :size="6" align="center">
+                  <n-tag size="small" :bordered="false" :type="orderStatus(row.status).type">
+                    {{ orderStatus(row.status).text }}
+                  </n-tag>
+                  <n-tag v-if="isFrozen(row)" size="small" :bordered="false" type="warning">已冻结</n-tag>
+                </n-space>
+              </div>
+
+              <div class="order-name">{{ row.name || '-' }}</div>
+
+              <dl class="order-meta">
+                <div class="order-meta-row">
+                  <dt>平台订单号</dt>
+                  <dd class="mono">{{ row.trade_no || '-' }}</dd>
+                </div>
+                <div class="order-meta-row">
+                  <dt>商户订单号</dt>
+                  <dd class="mono">{{ row.out_trade_no || '-' }}</dd>
+                </div>
+                <div class="order-meta-row">
+                  <dt>支付方式</dt>
+                  <dd>{{ paymentTypeText(row.payment_type) }}</dd>
+                </div>
+                <div class="order-meta-row">
+                  <dt>创建时间</dt>
+                  <dd>{{ formatDateTime(row.created_at) }}</dd>
+                </div>
+              </dl>
+
+              <div class="order-actions">
+                <n-button size="small" secondary type="primary" @click="openDetail(row)">详情</n-button>
+                <n-button v-if="closable(row)" size="small" secondary type="primary" @click="openComplete(row)">
+                  补单
+                </n-button>
+                <n-button v-if="refundable(row)" size="small" secondary type="warning" @click="openRefund(row)">
+                  退款
+                </n-button>
+                <n-button
+                  v-if="row.status === 'paid'"
+                  size="small"
+                  secondary
+                  :loading="freezingId === row.id"
+                  :type="isFrozen(row) ? 'info' : 'default'"
+                  @click="toggleFreeze(row, !isFrozen(row))"
+                >
+                  {{ isFrozen(row) ? '解冻' : '冻结' }}
+                </n-button>
+                <n-popconfirm v-if="closable(row)" @positive-click="close(row)">
+                  <template #trigger>
+                    <n-button size="small" secondary type="error">关闭</n-button>
+                  </template>
+                  确认关闭该订单？关闭后不可再支付。
+                </n-popconfirm>
+              </div>
+            </div>
+          </div>
+        </n-spin>
+
+        <n-space justify="space-between" align="center" style="margin-top: 14px">
+          <n-text depth="3">共 {{ total }} 笔</n-text>
+          <n-pagination
+            :page="page"
+            :page-size="pageSize"
+            :item-count="total"
+            :page-slot="5"
+            size="small"
+            @update:page="onPage"
+          />
+        </n-space>
+      </template>
+
       <n-data-table
+        v-else
         :bordered="false"
         v-model:checked-row-keys="checkedKeys"
         :remote="true"
@@ -683,3 +765,90 @@ onMounted(load);
     </n-modal>
   </admin-page>
 </template>
+
+<style scoped>
+/* 窄屏订单卡：手机上一单一卡，金额和状态在最上，操作收在卡底。
+   表格在 390px 宽下只能露一列，这条路径是它的替代，不是修饰。 */
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.order-card {
+  padding: 12px 14px;
+  border: 1px solid var(--gp-line, #e5e7eb);
+  border-radius: 10px;
+  background: var(--gp-card, #fff);
+}
+
+.order-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.order-amount {
+  font-size: 19px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--gp-ink1, #0f172a);
+}
+
+.order-name {
+  margin-top: 6px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--gp-ink2, #475569);
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.order-meta {
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--gp-line, #e5e7eb);
+  display: grid;
+  gap: 6px;
+}
+
+.order-meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.order-meta-row dt {
+  flex: none;
+  width: 84px;
+  font-size: 12px;
+  color: var(--gp-ink3, #94a3b8);
+}
+
+.order-meta-row dd {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--gp-ink1, #0f172a);
+  word-break: break-all;
+}
+
+.order-meta-row dd.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.2px;
+}
+
+.order-actions {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

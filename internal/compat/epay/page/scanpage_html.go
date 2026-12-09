@@ -92,6 +92,17 @@ cursor:pointer;transition:filter .12s ease;padding:0 20px;margin-top:14px}
 .btn.ghost{background:var(--card);color:var(--ink2);border:1px solid var(--line);height:46px;font-size:14px}
 .btn[aria-disabled="true"]{background:var(--disabled);cursor:not-allowed}
 .hint{margin:10px 0 0;font-size:12.5px;line-height:1.65;color:var(--ink3);text-align:center}
+/* 手机上默认收起二维码的开关：本机扫码在手机的浏览器里用不了（相册扫不到自己屏幕），
+   但另一台设备扫是真实场景，所以给一个折叠入口而不是干脆不显示。 */
+.qr-toggle{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:10px;
+height:42px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--card);
+color:var(--ink2);font-size:13.5px;font-weight:500;font-family:inherit;cursor:pointer}
+.qr-toggle svg{flex:none;display:block;opacity:.75}
+.qr-toggle:active{background:#f1f5f9}
+.qr-toggle[aria-expanded="true"]{color:var(--ink1);border-color:var(--primary)}
+/* 折叠容器：display 而不是 max-height，二维码是 SVG，不需要过渡动画的复杂度 */
+.qr-collapse{display:none;margin-top:12px}
+.qr-collapse.open{display:block}
 /* 支付链接 */
 .link{margin-top:18px}
 .link-label{display:block;font-size:12px;color:var(--ink3);margin-bottom:6px}
@@ -239,16 +250,50 @@ font-variant-numeric:tabular-nums;letter-spacing:.2px}
           <span>打开微信</span>
         </a>
         <p class="hint">复制链接后打开微信，粘贴发送给「文件传输助手」即可付款。</p>
+        {{if .QR}}
+        <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>
+          <span>用另一台设备扫码</span>
+        </button>
+        <div class="qr-collapse" id="qrwrap">
+          <div class="qr-box">
+            <div class="qr">{{.QR}}</div>
+            <p class="qr-hint">用微信「扫一扫」完成付款<br>请勿向他人出示此二维码</p>
+          </div>
+        </div>
+        {{end}}
       {{else if .IsAlipay}}
         <a class="btn primary" href="{{.PrimaryHref}}" data-open="1" style="margin-top:0">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="{{.IconPath}}" fill="#fff"/></svg>
           <span>打开支付宝付款</span>
         </a>
         <p class="hint">点击后会自动唤起支付宝并进入本笔订单；没打开就用下方链接。</p>
+        {{if .QR}}
+        <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>
+          <span>用另一台设备扫码</span>
+        </button>
+        <div class="qr-collapse" id="qrwrap">
+          <div class="qr-box">
+            <div class="qr">{{.QR}}</div>
+            <p class="qr-hint">用支付宝「扫一扫」完成付款<br>请勿向他人出示此二维码</p>
+          </div>
+        </div>
+        {{end}}
       {{else}}
-        {{if .QR}}<div class="qr-box"><div class="qr">{{.QR}}</div></div>{{end}}
         <a class="btn primary" href="{{.PrimaryHref}}" style="margin-top:0">打开支付页</a>
         <p class="hint">也可以复制下方链接，在对应的 App 里打开。</p>
+        {{if .QR}}
+        <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>
+          <span>用另一台设备扫码</span>
+        </button>
+        <div class="qr-collapse" id="qrwrap">
+          <div class="qr-box">
+            <div class="qr">{{.QR}}</div>
+          </div>
+        </div>
+        {{end}}
       {{end}}
 
       <div class="link">
@@ -327,6 +372,22 @@ if(opener){
       },2500);
     },120);
   });
+}
+// 扫码折叠：手机上默认收起。展开才渲染二维码（内容已经在 DOM 里，只是 display 切换），
+// 按钮文字跟着换，并同步 aria-expanded，让读屏知道现在是展开状态。
+function toggleQR(trigger){
+  var wrap=document.getElementById('qrwrap');
+  if(!wrap||!trigger){return;}
+  var open=wrap.classList.toggle('open');
+  trigger.setAttribute('aria-expanded', open?'true':'false');
+  var label=trigger.querySelector('span');
+  if(label){
+    label.textContent = open ? '收起二维码' : '用另一台设备扫码';
+  }
+  if(open){
+    var box=wrap.querySelector('.qr-box');
+    if(box){box.scrollIntoView({block:'nearest',behavior:'smooth'});}
+  }
 }
 var statusEl=document.getElementById('status');
 var statetext=document.getElementById('statetext');

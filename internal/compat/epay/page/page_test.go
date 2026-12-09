@@ -300,15 +300,25 @@ func TestChannelPageKeepsWeChatBuyerOnThePage(t *testing.T) {
 		t.Fatalf("mobile 微信订单应停在页面上，实际 status=%d", mobile.Code)
 	}
 	body := mobile.Body.String()
-	// 手机微信：易支付那套是「复制链接 → 去微信里粘开发送」，二维码在手机上没有意义，
-	// 所以页面主操作是复制按钮，链接必须指向站内 wap 页（微信里才能换 T_JSAPI）。
+	// 手机微信：易支付那套是「复制链接 → 去微信里粘开发送」，二维码本机扫不了
+	// （手机浏览器里没法扫自己屏幕），所以主操作仍是复制按钮，链接必须指向站内
+	// wap 页（微信里才能换 T_JSAPI）。
 	for _, want := range []string{"复制链接，去微信付款", "打开微信", "/pay/wxwappay/T-WX/"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("微信引导页缺少 %q: %s", want, body)
 		}
 	}
-	if strings.Contains(body, "class=\"qr\"") {
-		t.Fatalf("手机微信页不应展示二维码: %s", body)
+	// 但「另一台设备扫这个码」是真实场景（手机上开单、用平板或另一部手机付），
+	// 所以二维码保留，只是默认收起在折叠层里，点「用另一台设备扫码」才展开。
+	// 判据：折叠容器默认不带 open 类，且必须存在这个开关。
+	if !strings.Contains(body, "用另一台设备扫码") {
+		t.Fatalf("手机微信页应提供折叠的扫码入口: %s", body)
+	}
+	if !strings.Contains(body, `class="qr-collapse" id="qrwrap"`) {
+		t.Fatalf("二维码应在默认收起的折叠容器里: %s", body)
+	}
+	if strings.Contains(body, `class="qr-collapse open"`) {
+		t.Fatalf("折叠容器不应默认展开: %s", body)
 	}
 	if strings.Contains(body, "https://api.huifu.com/hostingh5/?jump_id=H2") {
 		t.Fatalf("微信引导页不应把通道 H5 地址当复制链接: %s", body)
