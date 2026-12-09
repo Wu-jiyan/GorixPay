@@ -320,6 +320,14 @@ func TestChannelPageKeepsWeChatBuyerOnThePage(t *testing.T) {
 	if strings.Contains(body, `class="qr-collapse open"`) {
 		t.Fatalf("折叠容器不应默认展开: %s", body)
 	}
+	// 唤起失败兜底：weixin:// / alipays:// 在没有对应 App 的设备上会被浏览器拒绝
+	// （"scheme does not have a registered handler"）。页面必须自带一条能自救的路，
+	// 而不是让买家自己去找下面的链接。
+	for _, want := range []string{"data-open=\"weixin\"", `class="open-fail" id="openfail" hidden`, "watchWake", "wakeFailed"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("唤起失败兜底缺少 %q: %s", want, body)
+		}
+	}
 	if strings.Contains(body, "https://api.huifu.com/hostingh5/?jump_id=H2") {
 		t.Fatalf("微信引导页不应把通道 H5 地址当复制链接: %s", body)
 	}

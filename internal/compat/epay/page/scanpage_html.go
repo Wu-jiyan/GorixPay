@@ -103,6 +103,14 @@ color:var(--ink2);font-size:13.5px;font-weight:500;font-family:inherit;cursor:po
 /* 折叠容器：display 而不是 max-height，二维码是 SVG，不需要过渡动画的复杂度 */
 .qr-collapse{display:none;margin-top:12px}
 .qr-collapse.open{display:block}
+/* 唤起失败提示：只有真的没唤起 App 才出现，所以平时不占版面。
+   出现时它自己带一个复制按钮 —— 买家不用再去下面找链接。 */
+.open-fail{margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:var(--r-md);
+background:var(--soft)}
+.open-fail[hidden]{display:none}
+.open-fail-text{margin:0 0 10px;font-size:13px;line-height:1.6;color:var(--ink1);font-weight:500}
+.open-fail-hint{margin:8px 0 0;font-size:12px;line-height:1.6;color:var(--ink3);text-align:center}
+.open-fail .btn{margin-top:0}
 /* 支付链接 */
 .link{margin-top:18px}
 .link-label{display:block;font-size:12px;color:var(--ink3);margin-bottom:6px}
@@ -245,11 +253,19 @@ font-variant-numeric:tabular-nums;letter-spacing:.2px}
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z" fill="#fff"/></svg>
           <span>复制链接，去微信付款</span>
         </button>
-        <a class="btn secondary" href="{{.PrimaryHref}}">
+        <a class="btn secondary" href="{{.PrimaryHref}}" data-open="weixin">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="{{.IconPath}}" fill="{{.IconColor}}"/></svg>
           <span>打开微信</span>
         </a>
         <p class="hint">复制链接后打开微信，粘贴发送给「文件传输助手」即可付款。</p>
+        <div class="open-fail" id="openfail" hidden>
+          <p class="open-fail-text" id="openfailtext">没打开微信？复制下面这条链接，在微信里粘贴打开。</p>
+          <button class="btn primary" type="button" onclick="copyLink(this)">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z" fill="#fff"/></svg>
+            <span>复制链接</span>
+          </button>
+          <p class="open-fail-hint">也可以直接用另一台设备扫下方二维码付款。</p>
+        </div>
         {{if .QR}}
         <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>
@@ -263,11 +279,19 @@ font-variant-numeric:tabular-nums;letter-spacing:.2px}
         </div>
         {{end}}
       {{else if .IsAlipay}}
-        <a class="btn primary" href="{{.PrimaryHref}}" data-open="1" style="margin-top:0">
+        <a class="btn primary" href="{{.PrimaryHref}}" data-open="alipay" style="margin-top:0">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="{{.IconPath}}" fill="#fff"/></svg>
           <span>打开支付宝付款</span>
         </a>
         <p class="hint">点击后会自动唤起支付宝并进入本笔订单；没打开就用下方链接。</p>
+        <div class="open-fail" id="openfail" hidden>
+          <p class="open-fail-text" id="openfailtext">没打开支付宝？复制下面这条链接，在支付宝或浏览器里粘贴打开。</p>
+          <button class="btn primary" type="button" onclick="copyLink(this)">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z" fill="#fff"/></svg>
+            <span>复制链接</span>
+          </button>
+          <p class="open-fail-hint">也可以直接用另一台设备扫下方二维码付款。</p>
+        </div>
         {{if .QR}}
         <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>
@@ -356,22 +380,63 @@ function copyLink(trigger){
     navigator.clipboard.writeText(value).then(flash,fallback);
   }else{fallback();}
 }
-var opener=document.querySelector('[data-open="1"]');
-if(opener){
-  opener.addEventListener('click',function(){
-    var label=opener.querySelector('span');
+// 唤起 App：点 weixin:// 或 alipays:// 之后，如果页面一直没被切到后台
+// （document.hidden 仍为 false），说明这台设备上没有能接管该协议的 App ——
+// 浏览器自己会弹一句「scheme does not have a registered handler」，但那句话
+// 对买家毫无指导意义。这时候一次性把两条路都铺好：提示 + 复制按钮出现，
+// 二维码也直接展开，不用他再点第二下。
+var WAKE_TIMEOUT_MS=1600;
+function wakeFailed(){
+  var fail=document.getElementById('openfail');
+  if(fail){fail.hidden=false;}
+  var wrap=document.getElementById('qrwrap');
+  if(wrap&&!wrap.classList.contains('open')){
+    var toggle=document.querySelector('.qr-toggle');
+    if(toggle){toggleQR(toggle);}
+    else{wrap.classList.add('open');}
+  }
+  if(fail){
+    try{fail.scrollIntoView({block:'nearest',behavior:'smooth'});}catch(e){}
+  }
+}
+function watchWake(trigger){
+  var hidden=false;
+  var settle=function(){
+    document.removeEventListener('visibilitychange',onHide);
+    window.removeEventListener('pagehide',onHide);
+    // 页面被切到后台 = App 真的起来了，什么都不用做
+    if(hidden||document.hidden||document.webkitHidden){return;}
+    wakeFailed();
+  };
+  var onHide=function(){hidden=true;};
+  document.addEventListener('visibilitychange',onHide);
+  window.addEventListener('pagehide',onHide);
+  setTimeout(settle,WAKE_TIMEOUT_MS);
+  if(trigger){
     setTimeout(function(){
-      if(document.hidden){return;}
-      if(label){label.textContent='正在打开支付宝…';}
-      opener.setAttribute('aria-disabled','true');
-      opener.style.pointerEvents='none';
+      trigger.removeAttribute('aria-disabled');
+      trigger.style.pointerEvents='';
+    },WAKE_TIMEOUT_MS);
+  }
+}
+var openers=document.querySelectorAll('[data-open]');
+for(var i=0;i<openers.length;i++){
+  (function(opener){
+    opener.addEventListener('click',function(){
+      var label=opener.querySelector('span');
+      var original=label?label.textContent:'';
       setTimeout(function(){
-        if(label){label.textContent='打开支付宝付款';}
-        opener.removeAttribute('aria-disabled');
-        opener.style.pointerEvents='';
-      },2500);
-    },120);
-  });
+        if(document.hidden){return;}
+        if(label){label.textContent='正在打开…';}
+        opener.setAttribute('aria-disabled','true');
+        opener.style.pointerEvents='none';
+        setTimeout(function(){
+          if(label){label.textContent=original;}
+        },WAKE_TIMEOUT_MS);
+      },120);
+      watchWake(opener);
+    });
+  })(openers[i]);
 }
 // 扫码折叠：手机上默认收起。展开才渲染二维码（内容已经在 DOM 里，只是 display 切换），
 // 按钮文字跟着换，并同步 aria-expanded，让读屏知道现在是展开状态。
