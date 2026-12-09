@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	pluginpayment "gorixpay/internal/plugin/payment"
 )
+
+// fixedNow pins the clock so req_date does not follow the wall calendar. Without
+// it the assertion below starts failing the day after it was written — which is
+// exactly what happened in CI on 2026-12-09.
+var fixedNow = func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }
 
 // TestRefundUsesHostingEndpointForHostedChannels pins the two refund routes: a
 // 托管 channel must refund through htRefund (upstream huifu_plugin.php
@@ -20,7 +26,9 @@ func TestRefundUsesHostingEndpointForHostedChannels(t *testing.T) {
 	})
 	defer gateway.Close()
 
-	result, err := New(gateway.Client()).Refund(context.Background(), pluginpayment.RefundRequest{
+	plugin := New(gateway.Client())
+	plugin.now = fixedNow
+	result, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
 		TradeNo: "202611152200000001", RefundNo: "AR20261121123456", Amount: 1, Currency: "CNY",
 		Description: "管理员退款",
 		Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{
@@ -63,7 +71,9 @@ func TestRefundUsesDirectEndpointForNativeChannels(t *testing.T) {
 	})
 	defer gateway.Close()
 
-	result, err := New(gateway.Client()).Refund(context.Background(), pluginpayment.RefundRequest{
+	plugin := New(gateway.Client())
+	plugin.now = fixedNow
+	result, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
 		TradeNo: "202611152200000002", RefundNo: "AR20261121123457", Amount: 1, Currency: "CNY",
 		Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{"mode": "native"}),
 	})
@@ -92,7 +102,9 @@ func TestRefundRejectsMissingTradeNumber(t *testing.T) {
 	})
 	defer gateway.Close()
 
-	_, err := New(gateway.Client()).Refund(context.Background(), pluginpayment.RefundRequest{
+	plugin := New(gateway.Client())
+	plugin.now = fixedNow
+	_, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
 		RefundNo: "AR20261121123458", Amount: 1, Currency: "CNY",
 		Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{"mode": "native"}),
 	})
@@ -106,14 +118,15 @@ func TestRefundRejectsMissingTradeNumber(t *testing.T) {
 // carry our timestamp prefix.
 func TestOrgDateDerivesFromTradeNumberPrefix(t *testing.T) {
 	plugin := New(nil)
-	if got := plugin.reqDate(); len(got) != 8 {
-		t.Fatalf("req_date=%q want 8 digits", got)
+	plugin.now = fixedNow
+	if got := plugin.reqDate(); got != "20261208" {
+		t.Fatalf("req_date=%q want %q", got, "20261208")
 	}
 	if got := orgDate("202611152200000001", plugin.now()); got != "20261115" {
 		t.Errorf("orgDate(timestamped)=%q", got)
 	}
 	// 渠道自己给的交易号可能不是我们的时间戳格式，回退到当天。
-	if got := orgDate("HF-SEQ-0001", plugin.now()); got != plugin.now().Format("20060102") {
+	if got := orgDate("HF-SEQ-0001", plugin.now()); got != "20261208" {
 		t.Errorf("orgDate(foreign)=%q", got)
 	}
 }
