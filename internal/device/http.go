@@ -17,6 +17,10 @@ import (
 type Deps struct {
 	Orders  *paymentservice.Service
 	Starter PaymentStarter
+	// Now overrides the clock. Tests pin it so that time-sensitive rules (the
+	// 30-day cleanup cutoff) are asserted against a fixed date instead of the
+	// wall clock — otherwise those assertions quietly rot as the calendar moves.
+	Now func() time.Time
 }
 
 type heartbeatPayload struct {
@@ -72,7 +76,7 @@ type testOrderPayload struct {
 // Register returns the service so callers can also mount PaymentHook on the
 // payment callback chain.
 func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, deps Deps) *Service {
-	service := New(db, time.Now).WithPayments(deps.Orders, deps.Starter)
+	service := New(db, deps.Now).WithPayments(deps.Orders, deps.Starter)
 	if group == nil || db == nil || sessions == nil {
 		return service
 	}

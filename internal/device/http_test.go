@@ -167,10 +167,13 @@ func deviceRouter(t *testing.T, env *deviceEnv, principal identitymodel.Principa
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
+	// 把 env 的固定时钟交给 HTTP 层。不传的话 Register 会用 time.Now，
+	// 而 cleanup 的 30 天新鲜度检查是相对「现在」算的 —— 那样测试里的日期
+	// 断言就跟着真实日历漂移，日期一到必然挂（这个坑已经踩过两次）。
 	Register(router.Group("/api/v1"), env.db, func(ctx *gin.Context) {
 		ctx.Set("identity_principal", identitymodel.Session{PrincipalType: principal, PrincipalID: "admin-1"})
 		ctx.Next()
-	}, Deps{})
+	}, Deps{Now: func() time.Time { return env.now }})
 	return router
 }
 
