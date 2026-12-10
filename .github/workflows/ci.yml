@@ -69,6 +69,14 @@ jobs:
       - name: 静态检查
         run: go vet ./...
 
+      # 时间敏感测试检查：防止「硬编码绝对日期 + 生产代码用真实时钟」的组合进入主干。
+      # 这种测试写的时候是对的，跨过某一天之后必然挂，而当时 CI 是绿的 —— 本仓库
+      # 已经踩过两次（huifu 退款 req_date、device cleanup 30 天阈值）。
+      # Go 的时间走 vDSO/系统调用、不过 libc，LD_PRELOAD 式的时钟冻结对它无效，
+      # 所以用静态检查而不是 faketime。
+      - name: 检查时间敏感测试
+        run: python3 scripts/check_time_tests.py
+
       # 测试：防止行为回归，关闭缓存保证每轮都真跑；
       # 机器上有 php 时，tests/conformance/epay 会连上游 SDK 一起跑，没有则自动跳过 oracle 部分
       - name: 测试
