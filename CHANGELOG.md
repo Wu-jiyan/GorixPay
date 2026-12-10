@@ -4,6 +4,24 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.1] - 2026-12-10
+
+依赖升级 + 一个测试基础设施缺陷的修复。
+
+### 依赖
+- **Go**（11 个，Dependabot #9）：`gin-gonic/gin` 1.10→1.12、`gorm.io/gorm` 1.30→1.31、`gorm.io/driver/mysql` 1.5.7→1.6、`gorm.io/driver/postgres` 1.5.11→1.6.3、`go-sql-driver/mysql` 1.7→1.11、`redis/go-redis/v9` 9.7→9.24、`golang.org/x/crypto` 0.23→0.48、`golang.org/x/term`、`google/uuid`、`glebarez/go-sqlite`、`alicebob/miniredis/v2`。
+- **前端**（5 个，Dependabot #11）：`axios` 1.21→1.22、`vue` 3.5.45→3.5.47、`vue-router` 4.6.4→4.6.5、`simple-icons` 16.37→16.39、`typescript` 5.6.3→5.9.3。
+- 两个 PR 都不是"CI 绿就合"：本地拉了分支跑完整验证。Go 那个还先 merge 了最新 main 再测，`go mod tidy` 无漂移。
+
+### 测试基础设施
+- **`device` 包的测试时钟现在可注入**：`Register()` 内部原来硬写 `New(db, time.Now)`，测试里那个固定的 `now` 根本没传给 HTTP 层 —— 于是 `TestCleanupAndTestOrderHTTP` 里"cutoff 太新应被拒"的断言跟着真实日历漂移，到了 2026-12-10（阈值恰好等于传入日期）必然挂。`Deps` 现在有 `Now func() time.Time`，nil 回落 `time.Now`。
+- 这是本月第二次踩同一个坑（前一次是 huifu 退款测试硬编码 `req_date`，v2.3.9 修的）。这次开的是包级注入口，同包后续新增的日期断言都能受益。
+
+### 验证
+- 合并后 main：`go build` + 全量测试零失败 + `go vet` 干净 + `go mod tidy` 无 diff
+- 前端：`npm ci` + `vue-tsc --noEmit` exit=0 + `vite build` 成功
+- 灰度前确认 v2.4.0 的所有改动仍在（支付页唤起兜底、手机端订单卡片）
+
 ## [2.4.0] - 2026-12-09
 
 支付页在「唤起 App 失败」时不再把用户晾在原地。
