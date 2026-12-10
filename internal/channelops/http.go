@@ -22,11 +22,16 @@ type Handler struct {
 // Register builds a service and mounts the public catalogue route plus the
 // administrator endpoints. group is the /api/v1 group; sessions must be the
 // identity middleware.
-func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, cipher *secret.Cipher) {
+//
+// now is the clock the service uses. Passing nil falls back to time.Now, but
+// tests should always pass a fixed clock: the pay-roll rules are relative to the
+// service clock, so a test that relies on the wall clock starts failing once the
+// calendar moves past its hard-coded dates.
+func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, cipher *secret.Cipher, now func() time.Time) {
 	if db == nil || cipher == nil {
 		return
 	}
-	Mount(group, sessions, New(db, cipher, time.Now))
+	Mount(group, sessions, New(db, cipher, now))
 }
 
 // Mount wires the routes onto an existing service. Use it when the same instance

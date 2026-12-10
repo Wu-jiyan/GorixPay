@@ -214,7 +214,9 @@ func TestWeChatConfigEndpointsKeepSecretsOutOfResponses(t *testing.T) {
 func channelopsRouter(db *gorm.DB, cipher *secret.Cipher) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	Register(router.Group("/api/v1"), db, stubSessions(), cipher)
+	// 传固定时钟：Register 不再自己造 time.Now。不这样做的话，轮询表相关的
+	// 日期断言就跟着真实日历走，跨过某一天之后必挂。
+	Register(router.Group("/api/v1"), db, stubSessions(), cipher, func() time.Time { return testNow })
 	return router
 }
 
@@ -272,5 +274,5 @@ func TestMountUsesTheProvidedService(t *testing.T) {
 	}
 	// Missing dependencies are ignored instead of panicking.
 	Mount(nil, nil, nil)
-	Register(nil, nil, nil, nil)
+	Register(nil, nil, nil, nil, nil)
 }

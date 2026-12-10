@@ -23,21 +23,17 @@ DATE_RE = re.compile(r'"20\d{2}-\d{2}-\d{2}')
 # 只看「传给外部」的形态：JSON 字段或 query 参数
 PAYLOAD_RE = re.compile(r'"(before|from|to|created_from|created_to|start|end|date|roll_date)"\s*:\s*"20\d{2}-\d{2}-\d{2}')
 NOW_RE = re.compile(r'time\.Now')
+# 真正的病因：HTTP/装配层自己造 Service 并塞进 time.Now，把测试注入的时钟盖掉。
+# 只写 `now = time.Now` 作为 nil 兜底是无害的（调用方传了就用调用方的）。
+#
+# 匹配 New(...) 调用里直接出现 time.Now 的写法。
+SELF_WIRING_RE = re.compile(r'New\([^)]*time\.Now')
 
 # 已人工确认安全的组合。加到这里等于声明「这个绝对日期不参与相对 now 的判断，
 # 只是业务数据」。新增条目必须在 commit message 里说明理由。
 #
 # 格式：(测试文件相对路径, 载荷字段名)
-REVIEWED_SAFE = {
-    # channelops 的 roll_date / from / to 是显式入参：业务上就是「给这几天生成
-    # 轮询表」，与「现在」无关；service.now() 只用来填 CreatedAt。
-    ("internal/channelops/http_test.go", "roll_date"),
-    ("internal/channelops/http_test.go", "from"),
-    ("internal/channelops/http_test.go", "to"),
-    # device 的 before 参与 30 天新鲜度判断，但测试已经通过 Deps.Now 注入了固定
-    # 时钟（2026-11-14），所以日期相对关系是恒定的，不会随日历漂移。
-    ("internal/device/http_test.go", "before"),
-}
+REVIEWED_SAFE: set[tuple[str, str]] = set()
 
 findings = []
 
@@ -55,7 +51,8 @@ for test_file in ROOT.rglob("*_test.go"):
         if prod_file.name.endswith("_test.go"):
             continue
         prod_text = prod_file.read_text(encoding="utf-8", errors="ignore")
-        if NOW_RE.search(prod_text):
+        # 只有「装配层自己造时钟」才算数；nil 兜底不算
+        if SELF_WIRING_RE.search(prod_text):
             prod_now.append(prod_file.name)
 
     if not prod_now:
