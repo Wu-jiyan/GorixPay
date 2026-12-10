@@ -4,6 +4,31 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.2] - 2026-12-10
+
+根治「日期敏感测试随日历过期」整类问题，并加 CI 拦截。
+
+### 测试基础设施
+- **`channelops.Register` 接受外部时钟**：它原来在内部 `New(db, cipher, time.Now)`，测试注入的固定时钟被盖掉。现在签名带 `now func() time.Time`（nil 回落 `time.Now`），测试传 `testNow`。至此**全仓没有任何装配层自建时钟**，`device` 和 `channelops` 这两个例外都消除了。
+- **`scripts/check_time_tests.py` + CI 步骤**：拦住「硬编码绝对日期 + 生产代码按真实时钟算」的组合。判据是「测试里有 `"20xx-xx-xx"` 形式的日期进载荷字段」且「同包装配层出现 `New(..., time.Now)`」。命中即阻断，白名单当前 **0 条**。
+
+### 为什么不用 faketime
+`libfaketime` 靠 `LD_PRELOAD` 拦 libc 的 `clock_gettime()`，而 Go 走 `__vdso_clock_gettime` / `SYS_clock_gettime`，**完全绕过 libc**，静态链接时 `LD_PRELOAD` 更是不生效。实测这条路的检查会永远为绿，等于没有，所以改用静态检查。
+
+### 排查结论
+全仓 184 个测试文件、44 处固定 `time.Date`，真正危险（绝对日期被真实时钟消费）的只有两处，都已修复：
+
+| 位置 | 状态 |
+| --- | --- |
+| `device` cleanup 30 天新鲜度 | 已修（`Deps.Now`） |
+| `channelops` 轮询表 | 已修（`Register` 带时钟） |
+
+其余 `time.Date` 都是**注入给被测代码**，测试完全控制「现在」，不会过期。五处「相对 now 的业务阈值」（device/oauth/outbox/security/transfer）全部有可控时钟。
+
+### 验证
+- 扫描器做过对照实验：往已修好的 `device` 装回 `New(db, time.Now)`，脚本立刻报错并 exit=1；恢复后通过。
+- `go build` / 全量测试 / `go vet` / `gofmt` 全绿。
+
 ## [2.4.1] - 2026-12-10
 
 依赖升级 + 一个测试基础设施缺陷的修复。
