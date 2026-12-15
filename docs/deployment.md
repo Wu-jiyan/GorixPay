@@ -195,6 +195,22 @@ export GORIXPAY_MASTER_KEY_FILE=/etc/gorixpay/master_key.txt
 
 `production` 下有两个强制行为：没有主密钥文件直接启动失败；沙箱渠道不注册，传 `--sandbox-enabled=true` 也会被按回 false。
 
+### 3.2.1 反向代理与客户端 IP
+
+进程只监听 loopback，`ClientIP()` 拿到的是**代理地址**（127.0.0.1），除非代理转发了 `X-Forwarded-For`。这直接影响三处按 IP 的防护：
+
+- 登录锁定的 IP 维度（15 分钟 50 次）
+- `/pay/code` 的每小时配额
+- 访问日志里的 `client_ip`
+
+默认 `http.trusted_proxies`（环境变量 `GORIXPAY_TRUSTED_PROXIES`，逗号分隔）信任 `127.0.0.1`/`::1`，所以在 nginx 上加一行即可拿到真实地址：
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+拿不到真实地址时（代理没转发、或部署在无法识别的链路后面）代码会**自动跳过**按 IP 的计数——否则所有用户共用一个桶，50 次失败就能锁死全站登录。账户维度的锁定与验证码不受影响。请**不要**把 `trusted_proxies` 配成公网地址段：那等于让调用方自己声明来源 IP。
+
 ### 3.3 systemd
 
 ```ini
