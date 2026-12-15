@@ -305,8 +305,12 @@ font-variant-numeric:tabular-nums;letter-spacing:.2px}
         </div>
         {{end}}
       {{else}}
+        {{if .PrimaryHref}}
         <a class="btn primary" href="{{.PrimaryHref}}" style="margin-top:0">打开支付页</a>
         <p class="hint">也可以复制下方链接，在对应的 App 里打开。</p>
+        {{else}}
+        <p class="hint">请复制下方链接，在对应的 App 里打开。</p>
+        {{end}}
         {{if .QR}}
         <button class="qr-toggle" type="button" aria-expanded="false" aria-controls="qrwrap" onclick="toggleQR(this)">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM16.5 13H19v2.5h-2.5zm-3 0h1.5v1.5H13.5zm3 3H21v1.5h-4.5zM13 18h2.5v2.5H13zm4.5 0H21v2.5h-3.5z" fill="currentColor"/></svg>

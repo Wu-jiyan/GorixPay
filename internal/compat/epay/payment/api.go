@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -173,6 +174,9 @@ func (handler *APIHandler) orderBySystemSign(ctx *gin.Context) {
 		writeAPIReply(ctx, gin.H{"code": -3, "msg": "verify sign failed"})
 		return
 	}
+	// syskey 是全平台级凭据（不受商户范围约束），每次使用都留痕：持有者=库读权限，
+	// 一旦泄露这里是唯一的追踪线索。
+	slog.Warn("platform syskey used for order query", "trade_no", tradeNo, "client_ip", ctx.ClientIP())
 	var order paymentmodel.Order
 	if err := handler.db.WithContext(ctx.Request.Context()).Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
 		writeAPIReply(ctx, gin.H{"code": -1, "msg": "订单号不存在"})
@@ -399,11 +403,15 @@ func (handler *APIHandler) refundAPI(ctx *gin.Context) {
 	}
 	systemKey, keyErr := handler.systemKey(ctx)
 	if keyErr != nil || !verifySystemSign(ctx.Request.Form.Get("key"), tradeNo+systemKey+tradeNo) {
+		// 失败的 syskey 退款尝试同样留痕：这是暴露面最大的入口，失败次数
+		// 突增意味着密钥可能已经外泄。
+		slog.Warn("platform syskey refund rejected", "trade_no", tradeNo, "client_ip", ctx.ClientIP())
 		writeAPIReply(ctx, gin.H{"code": -1, "msg": "密钥错误"})
 		return
 	}
 	var order paymentmodel.Order
 	if err := handler.db.WithContext(ctx.Request.Context()).Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
+		slog.Warn("platform syskey refund: order not found", "trade_no", tradeNo, "client_ip", ctx.ClientIP())
 		writeAPIReply(ctx, gin.H{"code": -1, "msg": "当前订单不存在！"})
 		return
 	}
@@ -418,6 +426,13 @@ func (handler *APIHandler) refundAPI(ctx *gin.Context) {
 		writeAPIReply(ctx, gin.H{"code": -1, "msg": "退款失败：" + refundErrorMessage(err)})
 		return
 	}
+	// 每笔 syskey 退款都记录金额、商户与来源 IP：这个凭据没有操作人概念，
+	// 事后追溯完全依赖这条日志。
+	slog.Warn("platform syskey refund issued",
+		"trade_no", tradeNo, "refund_no", refund.RefundNo,
+		"merchant_id", order.MerchantID, "amount", formatCentsYuan(refund.Amount),
+		"client_ip", ctx.ClientIP(),
+	)
 	writeAPIReply(ctx, gin.H{
 		"code": 0,
 		// The upstream internal refund reports the full width ¥ (Epay/api.php:157).

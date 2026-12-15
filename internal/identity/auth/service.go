@@ -36,7 +36,9 @@ var (
 // LoginGuard is the optional hook the security service implements so repeated
 // failures stop before the password hash runs.
 type LoginGuard interface {
-	LoginAllowed(ctx context.Context, principalType, identifier string) error
+	// LoginAllowed answers whether this attempt may proceed. clientIP is passed
+	// separately because the guard also counts failures per source address.
+	LoginAllowed(ctx context.Context, principalType, identifier, clientIP string) error
 }
 
 // Challenge is the optional login hook for captcha and TOTP. It is injected by
@@ -86,6 +88,10 @@ func NewService(db *gorm.DB, sessions *session.Service) *Service {
 	return &Service{db: db, sessions: sessions}
 }
 
+// Database exposes the handle this service reads from. Transport layers reuse it
+// to re-check a principal's state on every authenticated request.
+func (service *Service) Database() *gorm.DB { return service.db }
+
 // WithReviewRequired returns a copy of the service whose new merchants start as
 // pending when the callback answers true.
 func (service *Service) WithReviewRequired(reviewRequired func(context.Context) bool) *Service {
@@ -116,7 +122,7 @@ func (service *Service) LoginMerchant(ctx context.Context, identifier, secret st
 		return MerchantLogin{}, ErrInvalidCredentials
 	}
 	if err := service.guardLogin(ctx, model.PrincipalMerchant, identifier, metadata); err != nil {
-		service.recordAttempt(ctx, string(model.PrincipalMerchant), identifier, metadata, false)
+		service.recordGuardFailure(ctx, model.PrincipalMerchant, identifier, metadata, err)
 		return MerchantLogin{}, err
 	}
 	var merchant model.Merchant
@@ -172,7 +178,7 @@ func (service *Service) LoginAdministrator(ctx context.Context, username, secret
 	username = strings.TrimSpace(username)
 	if service.challenge != nil {
 		if err := service.guardLogin(ctx, model.PrincipalAdministrator, username, metadata); err != nil {
-			service.recordAttempt(ctx, string(model.PrincipalAdministrator), username, metadata, false)
+			service.recordGuardFailure(ctx, model.PrincipalAdministrator, username, metadata, err)
 			return AdministratorLogin{}, err
 		}
 	}
@@ -250,6 +256,17 @@ func (service *Service) recordAttempt(ctx context.Context, principalType, identi
 	service.challenge.RecordLoginAttempt(ctx, principalType, identifier, metadata.IPAddress, success)
 }
 
+// recordGuardFailure records a rejected attempt, except when the attempt was
+// rejected because the account is already locked out. Writing that row would let
+// a client keep the lockout alive forever: every request would push the window
+// forward and the account could never recover.
+func (service *Service) recordGuardFailure(ctx context.Context, principalType model.PrincipalType, identifier string, metadata LoginMetadata, guardErr error) {
+	if errors.Is(guardErr, ErrLockedOut) {
+		return
+	}
+	service.recordAttempt(ctx, string(principalType), identifier, metadata, false)
+}
+
 // guardLogin rejects a login attempt that follows too many failures, and asks for
 // the captcha when the operator turned it on. It runs before the password hash so
 // a brute force run cannot use the (deliberately expensive) hash as a CPU and
@@ -259,7 +276,7 @@ func (service *Service) guardLogin(ctx context.Context, principalType model.Prin
 		return nil
 	}
 	if guard, ok := service.challenge.(LoginGuard); ok {
-		if err := guard.LoginAllowed(ctx, string(principalType), identifier); err != nil {
+		if err := guard.LoginAllowed(ctx, string(principalType), identifier, metadata.IPAddress); err != nil {
 			return ErrLockedOut
 		}
 	}

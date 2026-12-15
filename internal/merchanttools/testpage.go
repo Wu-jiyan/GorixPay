@@ -11,8 +11,6 @@ import (
 	paymentservice "gorixpay/internal/payment/service"
 	pluginpayment "gorixpay/internal/plugin/payment"
 	"gorixpay/internal/settings"
-
-	"gorm.io/gorm"
 )
 
 // Setting keys of the public test page. They live in system_settings so the
@@ -27,9 +25,10 @@ const (
 	testOrderName = "支付测试"
 )
 
-// Defaults when the settings row is absent. The page is on out of the box (that
-// is what upstream Epay does), but the amount and the per-IP quota are capped so
-// an open page cannot be used to flood the demo merchant with orders.
+// Defaults when the settings row is absent. The page stays off until the operator
+// turns it on and names the merchant it pays into: it creates real orders that
+// the payer can actually settle, so an install that never opted in must not be
+// paying into somebody's balance by default.
 const (
 	defaultTestMaxCents    int64 = 100
 	defaultTestHourlyLimit int64 = 10
@@ -38,6 +37,10 @@ const (
 
 // ErrTestPageDisabled means the operator switched the public test page off.
 var ErrTestPageDisabled = errors.New("test payment page is disabled")
+
+// ErrTestMerchantMissing means the page is on but no merchant was configured to
+// receive the test payments.
+var ErrTestMerchantMissing = errors.New("test payment merchant is not configured")
 
 // ErrTestRateLimited means this client already created its hourly quota of test
 // orders.
@@ -111,6 +114,13 @@ func (service *Service) TestPage(ctx context.Context) (TestPage, error) {
 		page.Reason = "站点未开放支付测试"
 		return page, nil
 	}
+	if config.merchantPID <= 0 {
+		// 没有配置演示商户就不再猜一个：以前会回落到"最早注册的活跃商户"，
+		// 那等于让站点替一个从未同意收测试款的商户建单、进账。
+		page.Enabled = false
+		page.Reason = "站点未配置支付测试商户（site.test_payment_pid）"
+		return page, nil
+	}
 	merchant, err := service.testMerchant(ctx, config.merchantPID)
 	if err != nil {
 		// No usable merchant means the page cannot create anything; say so
@@ -145,6 +155,9 @@ func (service *Service) CreatePublicTestOrder(ctx context.Context, paymentType s
 	}
 	if !config.enabled {
 		return TestPageOrder{}, ErrTestPageDisabled
+	}
+	if config.merchantPID <= 0 {
+		return TestPageOrder{}, ErrTestMerchantMissing
 	}
 	paymentType = strings.ToLower(strings.TrimSpace(paymentType))
 	if !paymentTypePattern.MatchString(paymentType) {
@@ -203,7 +216,7 @@ func (service *Service) CreatePublicTestOrder(ctx context.Context, paymentType s
 // testSettings reads the four keys, falling back to the compiled defaults.
 func (service *Service) testSettings(ctx context.Context) (publicTestSettings, error) {
 	config := publicTestSettings{
-		enabled:     true,
+		enabled:     false,
 		maxCents:    defaultTestMaxCents,
 		hourlyLimit: defaultTestHourlyLimit,
 	}
@@ -256,25 +269,14 @@ func (service *Service) settingValues(ctx context.Context, keys []string) (map[s
 	return values, nil
 }
 
-// testMerchant resolves the demo merchant: the configured legacy uid, or the
-// oldest active merchant with one. Epay behaves the same way — its test page
-// pays into the site's demo account.
+// testMerchant resolves the demo merchant the operator configured. There is no
+// fallback any more: picking "the oldest active merchant" made the page pay into
+// whichever merchant happened to register first, without them opting in.
 func (service *Service) testMerchant(ctx context.Context, legacyPID int64) (identitymodel.Merchant, error) {
-	if legacyPID > 0 {
-		return service.merchantByLegacyUID(ctx, legacyPID)
+	if legacyPID <= 0 {
+		return identitymodel.Merchant{}, ErrTestMerchantMissing
 	}
-	var merchant identitymodel.Merchant
-	err := service.db.WithContext(ctx).
-		Where("status = ? AND legacy_uid IS NOT NULL", identitymodel.StatusActive).
-		Order("legacy_uid ASC").
-		First(&merchant).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return identitymodel.Merchant{}, ErrNotFound
-		}
-		return identitymodel.Merchant{}, err
-	}
-	return merchant, nil
+	return service.merchantByLegacyUID(ctx, legacyPID)
 }
 
 // availableMethods lists the enabled catalogue entries that a payer can really

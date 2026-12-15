@@ -34,13 +34,19 @@ type Service struct {
 	channels  ChannelSelector
 	publicURL string
 	now       func() time.Time
+	// limiter brakes the anonymous pay code page, which needs no session and
+	// creates real orders for a merchant found by pid.
+	limiter *payCodeLimiter
 }
 
 func New(db *gorm.DB, publicURL string, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, publicURL: strings.TrimRight(strings.TrimSpace(publicURL), "/"), now: now}
+	return &Service{
+		db: db, publicURL: strings.TrimRight(strings.TrimSpace(publicURL), "/"), now: now,
+		limiter: newPayCodeLimiter(payCodeHourlyLimit, payCodeWindow, now),
+	}
 }
 
 // WithPayments attaches the order service and the payment starter. Both may be
@@ -140,8 +146,10 @@ func (service *Service) CreateTestOrder(ctx context.Context, merchantID, payment
 	}, nil
 }
 
-// CreatePayCodeOrder creates the order behind a scanned pay code.
-func (service *Service) CreatePayCodeOrder(ctx context.Context, legacyUID, amountCents int64, paymentType string) (paymentmodel.Order, error) {
+// CreatePayCodeOrder creates the order behind a scanned pay code. clientIP is the
+// payer's real address as seen by the request, not a constant: it is what the
+// order records for risk review and what the quota is counted against.
+func (service *Service) CreatePayCodeOrder(ctx context.Context, legacyUID, amountCents int64, paymentType, clientIP string) (paymentmodel.Order, error) {
 	if service.orders == nil || service.starter == nil {
 		return paymentmodel.Order{}, ErrUnavailable
 	}
@@ -168,9 +176,18 @@ func (service *Service) CreatePayCodeOrder(ctx context.Context, legacyUID, amoun
 		Name:        "收款码支付",
 		Amount:      amountCents,
 		NotifyURL:   notifyURL,
-		ClientIP:    "127.0.0.1",
+		ClientIP:    strings.TrimSpace(clientIP),
 	})
 	return order, err
+}
+
+// payCodeRateLimited reports whether this (merchant, client) already used its
+// hourly allowance of the anonymous pay code page.
+func (service *Service) payCodeRateLimited(pid int64, clientIP string) bool {
+	if service.limiter == nil {
+		return false
+	}
+	return !service.limiter.allow(pid, strings.TrimSpace(clientIP))
 }
 
 // StartPayCodeOrder hands a freshly created order to the orchestrator.

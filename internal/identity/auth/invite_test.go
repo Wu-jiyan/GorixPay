@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,5 +52,34 @@ func TestRegisterMerchantWithInviteBindsInviterAndAllocatesCode(t *testing.T) {
 	}
 	if stored.InvitedBy == nil || *stored.InvitedBy != inviter.Merchant.ID {
 		t.Fatalf("stored invited_by: %+v", stored.InvitedBy)
+	}
+}
+
+// TestRegisterRejectsWeakPassword pins the signup password policy at the service
+// layer: registration used to accept four characters, which is guessable inside
+// one lockout window.
+func TestRegisterRejectsWeakPassword(t *testing.T) {
+	db, _, err := database.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: "file:merchant-weak-password?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.Merchant{}, &model.Session{}); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(db, session.NewService(db, time.Now))
+	ctx := context.Background()
+
+	if _, err := service.RegisterMerchant(ctx, "short@example.test", "1234", LoginMetadata{}); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("four character password err=%v, want ErrWeakPassword", err)
+	}
+	if _, err := service.RegisterMerchant(ctx, "long@example.test", strings.Repeat("a", 73), LoginMetadata{}); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("73 character password err=%v, want ErrWeakPassword", err)
+	}
+	if _, err := service.RegisterMerchant(ctx, "short@example.test", "1234", LoginMetadata{}); errors.Is(err, ErrMerchantExists) {
+		t.Fatal("a rejected password must not create the account first")
+	}
+	registered, err := service.RegisterMerchant(ctx, "ok@example.test", "12345678", LoginMetadata{})
+	if err != nil || registered.Merchant.ID == "" {
+		t.Fatalf("eight character password result=%+v err=%v", registered, err)
 	}
 }

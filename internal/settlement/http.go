@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 
 	"github.com/gin-gonic/gin"
@@ -47,6 +48,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, fin
 		prefix = group.Group("/admin")
 	}
 	secured := prefix.Group("", sessions, identityhttp.RequireAdministrator())
+	secured.Use(audit.Middleware(db))
 	secured.GET("/settle-rules", service.listRules)
 	secured.POST("/settle-rules", service.createRule)
 	secured.PUT("/settle-rules/:id", service.updateRule)

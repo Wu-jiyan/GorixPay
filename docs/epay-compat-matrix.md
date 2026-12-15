@@ -37,7 +37,7 @@ go test ./tests/contracts/epay ./tests/conformance/epay -count=1 -v
 | `GET /api.php?act=orders` | `api.php:86` | 分页 + `limit` 上限 50 | `TestV1APIOrdersPaginates`、`TestV1APIOrdersLimitCappedAtFifty` |
 | `GET /api.php?act=settle` | `api.php:31` | 结算记录，`limit` 默认 10 上限 50 | `TestV1APISettleListsRecords` |
 | `POST /api.php?act=refund` | `api.php:116` | 成功 `code=0`，含 `uid`/`reducemoney` | `TestV1APIRefundReturnsUpstreamFields`、`TestV1APIRefundErrorCodes` |
-| `POST /api.php?act=refundapi` | `api.php:147` | 内部密钥 `md5(trade_no+SYS_KEY+trade_no)` | `TestV1APIRefundAPIInternalKey` |
+| `POST /api.php?act=refundapi` | `api.php:147` | 内部密钥 `md5(trade_no+SYS_KEY+trade_no)`；每次使用与失败都留 Warn 审计日志，密钥可用 `POST /api/v1/admin/system-key/rotate` 轮换（签名格式不变、上游兼容） | `TestV1APIRefundAPIInternalKey`、`TestRotatedKeyInvalidatesOldSignatures` |
 | 未知 `act` | `api.php:171` | `{"code":-5,"msg":"No Act!"}` | `TestV1APIUnknownActReturnsNoAct` |
 | `GET /pay/submit/{trade_no}/` | `pay.php:19` | 302 到收银台 / 已支付则转 `/pay/return/` | `TestBrowserReturnCarriesVerifiableSignature` |
 | `GET /pay/return/{trade_no}/` | `functions.php:519` | 302 到商户 `return_url`，带与通知同格式的签名参数 | `TestBrowserReturnCarriesVerifiableSignature` |

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,7 @@ func Register(group *gin.RouterGroup, sessions gin.HandlerFunc, service *Service
 	public.GET("/captcha", handler.captcha)
 
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(service.db))
 	admin.GET("/security/totp", handler.totpStatus)
 	admin.POST("/security/totp/setup", handler.totpSetup)
 	admin.POST("/security/totp/enable", handler.totpEnable)

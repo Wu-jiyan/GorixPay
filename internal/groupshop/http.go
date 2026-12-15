@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	ledgerservice "gorixpay/internal/ledger/service"
 
@@ -30,6 +31,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, led
 	merchant.GET("/group-plans", handler.merchantPlans)
 	merchant.POST("/group-purchases", handler.createPurchase)
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(db))
 	admin.GET("/group-plans", handler.adminPlans)
 	admin.GET("/group-purchases", handler.adminPurchases)
 	admin.POST("/group-purchases/:id/refund", handler.refundPurchase)

@@ -84,5 +84,5 @@ border-bottom:1.4px solid var(--c);transform:rotate(-45deg);margin:6px 0 0 4px}
   </ul>
   <div class="foot">本页面由支付平台提供，仅用于本次交易</div>
 </main>
-<script>setTimeout(function(){window.location.replace({{printf "%q" .Target}});},600);</script>
+<script>setTimeout(function(){window.location.replace({{.Target}});},600);</script>
 </body></html>`

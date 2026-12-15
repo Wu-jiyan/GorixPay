@@ -135,21 +135,10 @@ func (handler *PluginHandler) callback(ctx *gin.Context) {
 	ctx.String(http.StatusOK, acknowledgement(result.Ack))
 }
 
-// orderRoutedToChannel reports whether the order ever attempted payment through
-// this channel. Any attempt counts, not just the latest one: a payer who retried
-// on another channel may still complete an older attempt, and that payment is
-// real money that must be booked.
+// orderRoutedToChannel is the handler-scoped entry to the shared routing check in
+// service.go, so EpayHandler and PluginHandler provably ask the same question.
 func (handler *PluginHandler) orderRoutedToChannel(ctx context.Context, orderID, channelID string) (bool, error) {
-	if orderID == "" || channelID == "" {
-		return false, nil
-	}
-	var count int64
-	if err := handler.db.WithContext(ctx).Model(&paymentmodel.Attempt{}).
-		Where("order_id = ? AND channel_id = ?", orderID, channelID).
-		Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return orderRoutedToChannel(ctx, handler.db, orderID, channelID)
 }
 
 // acknowledgement returns the plugin specific success body, or "success" when

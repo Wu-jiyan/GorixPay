@@ -30,7 +30,11 @@ export interface Merchant {
 }
 
 export interface LoginResult {
-  token: string;
+  /**
+   * 生产环境不再返回：会话只走 HttpOnly cookie（非生产环境为方便 e2e/机器客户端
+   * 仍会回传，前端任何情况都不读取它）。
+   */
+  token?: string;
   expires_at: string;
   merchant?: { id: string; display_name: string; legacy_uid?: number | null; status?: string };
   administrator?: Administrator;

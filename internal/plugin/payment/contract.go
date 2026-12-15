@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -115,6 +116,67 @@ type Action struct {
 	Data any
 }
 
+// safeActionSchemes is the whitelist of URI schemes a payment action may carry.
+// A QR payload is not always an http URL — WeChat Pay hands out
+// weixin://wxpay/bizpayurl?pr=... and 支付宝 hands out alipays://… — so the
+// wallet schemes have to stay allowed. The list is a whitelist rather than a
+// blocklist because the payload ends up in an <a href>: the scan page passes it
+// through template.URL, which skips html/template's url filter, so one scheme
+// the pages do not expect (javascript:, data:text/html, vbscript:) is a script
+// injection on the payment page itself.
+var safeActionSchemes = map[string]bool{
+	"http":  true,
+	"https": true,
+	// 微信原生支付 weixin://wxpay/bizpayurl?pr=…，以及部分通道拼的 wxpay://…
+	"weixin": true,
+	"wxpay":  true,
+	// 支付宝 App / 当面付：alipays://platformapi/startApp?…、alipayqr://…
+	"alipay":   true,
+	"alipays":  true,
+	"alipayqr": true,
+	// 银联 / 云闪付：uppay://uppayservice/?style=token&paydata=…、unionpay://…
+	"uppay":    true,
+	"unionpay": true,
+	// 财付通 / 手机 QQ：tenpay://…、mqqapi://forward/url?…
+	"tenpay": true,
+	"mqqapi": true,
+}
+
+// SchemeAllowed reports whether a URI scheme belongs to the payment whitelist.
+// Schemes are case insensitive (net/url lower-cases them already), so the check
+// normalises before comparing.
+func SchemeAllowed(scheme string) bool {
+	return safeActionSchemes[strings.ToLower(strings.TrimSpace(scheme))]
+}
+
+// SafeURLScheme reports whether rawURL is an absolute URI whose scheme the
+// payment pages may render as a link or hand to a wallet app. Callers that put a
+// channel payload into an href (the scan page does) check this first, so a value
+// that predates the validation — a persisted payment_attempts row, for instance
+// — cannot become a javascript: link.
+func SafeURLScheme(rawURL string) bool {
+	parsed, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return SchemeAllowed(parsed.Scheme)
+}
+
+// SafeScheme applies SafeURLScheme to the action URL.
+func (action Action) SafeScheme() bool {
+	return SafeURLScheme(action.URL)
+}
+
+// inlineImageQR reports whether a QR payload is an inline image
+// (data:image/…). Some acquirers ship the code as a base64 image instead of a
+// URL, and upstream's wxpay_qrcode template handles the same prefix. The scan
+// page only prints such a payload as text and never turns it into a link, so it
+// stays accepted here, while every other data: subtype — the actual script
+// vector, data:text/html — is refused.
+func inlineImageQR(rawURL string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "data:image/")
+}
+
 func (action Action) Validate() error {
 	switch action.Type {
 	case ActionJump:
@@ -125,17 +187,22 @@ func (action Action) Validate() error {
 	case ActionQRCode:
 		// A QR payload is not always an http URL: WeChat Pay hands out
 		// weixin://wxpay/bizpayurl?pr=... and other acquirers use their own
-		// schemes, so any absolute URI is accepted here.
+		// wallet schemes, so those are accepted. Anything outside the whitelist
+		// is refused at the source, because the scan page renders the payload
+		// as a link the buyer clicks.
 		parsed, err := url.ParseRequestURI(action.URL)
-		if err != nil || parsed.Scheme == "" {
+		if err != nil || (!SchemeAllowed(parsed.Scheme) && !inlineImageQR(action.URL)) {
 			return ErrInvalidAction
 		}
-		if (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host == "" {
+		scheme := strings.ToLower(parsed.Scheme)
+		if (scheme == "http" || scheme == "https") && parsed.Host == "" {
 			return ErrInvalidAction
 		}
 	case ActionURLScheme:
+		// A deep link is exactly what the wallet schemes are for; a script
+		// scheme here would be followed by the browser on the payment page.
 		parsed, err := url.ParseRequestURI(action.URL)
-		if err != nil || parsed.Scheme == "" {
+		if err != nil || !SchemeAllowed(parsed.Scheme) {
 			return ErrInvalidAction
 		}
 	case ActionHTML:

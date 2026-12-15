@@ -235,6 +235,34 @@ func (service *Service) accounts(tx *gorm.DB, merchantID, currency string) (ledg
 	return merchant, platform, err
 }
 
+// AvailableBalance reports how much the merchant can currently spend, in the
+// smallest currency unit. It is the read the merchant dashboard uses: the
+// available bucket summed over the merchant's balance accounts, and a merchant
+// without any account simply has nothing.
+//
+// It exists so a caller can refuse an operation before it moves real money. The
+// admin refund is the first user: the channel refund runs before the ledger debit,
+// so without this check a merchant with an empty balance could still have their
+// buyer refunded and end up with the refund record stuck pending.
+func (service *Service) AvailableBalance(ctx context.Context, merchantID string) (int64, error) {
+	merchantID = strings.TrimSpace(merchantID)
+	if merchantID == "" {
+		return 0, ErrInvalidRequest
+	}
+	balance := struct {
+		Available int64
+	}{}
+	err := service.db.WithContext(ctx).Model(&ledgermodel.Account{}).
+		Select("COALESCE(SUM(ledger_balances.available), 0) AS available").
+		Joins("LEFT JOIN ledger_balances ON ledger_balances.account_id = ledger_accounts.id").
+		Where("ledger_accounts.owner_type = ? AND ledger_accounts.owner_id = ?", "merchant", merchantID).
+		Scan(&balance).Error
+	if err != nil {
+		return 0, err
+	}
+	return balance.Available, nil
+}
+
 func (service *Service) updateRefund(tx *gorm.DB, refund *financemodel.Refund, status financemodel.Status, request ProcessRequest, transactionID *string) error {
 	now := service.now().UTC()
 	updates := map[string]any{"status": status, "processed_by": request.ProcessedBy, "processed_at": now, "updated_at": now}

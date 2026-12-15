@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	"gorixpay/internal/platform/secret"
 
@@ -43,6 +44,7 @@ func Mount(group *gin.RouterGroup, sessions gin.HandlerFunc, service *Service) {
 	handler := &Handler{service: service}
 	group.GET("/public/pay-types", handler.publicPayTypes)
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(service.db))
 	admin.GET("/pay-types", handler.adminPayTypes)
 	admin.POST("/pay-types", handler.createPayType)
 	admin.PUT("/pay-types/:id", handler.updatePayType)

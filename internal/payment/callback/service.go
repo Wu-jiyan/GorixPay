@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	ledgermodel "gorixpay/internal/ledger/model"
@@ -129,7 +130,13 @@ func (service *Service) Complete(ctx context.Context, completion Completion) (pa
 			ChannelTradeNo: completion.ChannelTradeNo, Digest: completion.Digest, Amount: completion.Amount, CreatedAt: now,
 		}
 		if err := tx.Create(&record).Error; err != nil {
-			return ErrChannelTradeConflict
+			// 只有唯一约束冲突才是"这笔通道流水已被别的单占用"；把磁盘满、连接断
+			// 之类也折叠成冲突会告诉上游"回调有冲突、别再重试了"，把一次可恢复的
+			// 错误变成丢单。其它错误原样返回，由调用方按 500 处理。
+			if isUniqueViolation(err) {
+				return ErrChannelTradeConflict
+			}
+			return err
 		}
 		update := tx.Model(&paymentmodel.Order{}).
 			Where("id = ? AND status IN ?", result.ID, []paymentmodel.Status{paymentmodel.StatusPending, paymentmodel.StatusProcessing}).
@@ -216,4 +223,51 @@ func (service *Service) postIncome(tx *gorm.DB, order paymentmodel.Order) error 
 		},
 	})
 	return err
+}
+
+// orderRoutedToChannel reports whether the order ever attempted payment through
+// this channel. Any attempt counts, not just the latest one: a payer who retried
+// on another channel may still complete an older attempt, and that payment is
+// real money that must be booked.
+//
+// Both callback handlers use it. Without the check the trade_no alone was enough
+// to settle an order, so any channel (or anyone holding one channel's
+// credentials) could confirm somebody else's order and book the income on a
+// channel that never saw the money.
+func orderRoutedToChannel(ctx context.Context, db *gorm.DB, orderID, channelID string) (bool, error) {
+	if db == nil || orderID == "" || channelID == "" {
+		return false, nil
+	}
+	var count int64
+	if err := db.WithContext(ctx).Model(&paymentmodel.Attempt{}).
+		Where("order_id = ? AND channel_id = ?", orderID, channelID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// isUniqueViolation reports whether the write lost to a unique constraint. GORM
+// only translates the driver error when the connection has TranslateError on, so
+// the driver messages are matched too: a duplicate digest or channel trade number
+// must keep answering "conflict", while everything else stays an internal error.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"unique constraint failed", // sqlite
+		"duplicate entry",          // mysql
+		"duplicate key",            // postgres (both wordings start this way)
+		"is not unique",            // older sqlite wording
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }

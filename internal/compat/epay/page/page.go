@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -244,8 +245,18 @@ func (handler *Handler) channelPage(ctx *gin.Context, name string) {
 	case action.Type == pluginpayment.ActionQRCode:
 		handler.renderScanPage(ctx, order, action.URL, device)
 	case action.Type == pluginpayment.ActionURLScheme:
+		// A stored attempt payload is replayed without passing Validate again, and
+		// location.href = "javascript:…" runs the script on the payment page's own
+		// origin. Anything outside the scheme whitelist goes back to the cashier
+		// instead of being followed.
+		if !pluginpayment.SafeURLScheme(action.URL) {
+			ctx.Redirect(http.StatusFound, handler.cashierPath(order.TradeNo))
+			return
+		}
 		ctx.Header("Content-Type", "text/html; charset=UTF-8")
-		ctx.String(http.StatusOK, `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>正在打开支付</title><script>location.href=%q;</script></head><body><p>正在打开支付…</p></body></html>`, action.URL)
+		if err := openAppPageTemplate.Execute(ctx.Writer, action.URL); err != nil {
+			handler.serverError(ctx)
+		}
 	default:
 		ctx.Redirect(http.StatusFound, handler.cashierPath(order.TradeNo))
 	}
@@ -515,3 +526,12 @@ func formatAmount(amount int64) string {
 	}
 	return fmt.Sprintf("%s%d.%02d", sign, amount/100, amount%100)
 }
+
+// openAppPageHTML carries the browser into a wallet deep link (urlscheme). The
+// target goes through html/template, which understands the script context and
+// emits it as a JS string literal with <, > and & escaped: `%q` only quoted the
+// value, so a URL containing </script> closed the script block and let the rest
+// of the payload run as markup.
+const openAppPageHTML = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>正在打开支付</title><script>location.href={{.}};</script></head><body><p>正在打开支付…</p></body></html>`
+
+var openAppPageTemplate = template.Must(template.New("openapp").Parse(openAppPageHTML))

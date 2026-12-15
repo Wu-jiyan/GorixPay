@@ -120,7 +120,7 @@ go test ./tests/conformance/epay -count=1 -v
 
 1. 建包 `internal/plugin/payment/<code>/plugin.go`，构造函数 `New(client *http.Client) *Plugin`，`nil` 时用 `pluginpayment.OrDefaultClient(nil)`（15 秒超时）。
 2. `Metadata()`：`Code` 必须匹配 `^[a-z][a-z0-9_-]{1,63}$`，`Name` 非空，`Capabilities` 至少一项且不能重复。能力值只有 `payment`、`query`、`close`、`refund`、`transfer`。
-3. `CreatePayment()`：`CreateRequest.Amount` 是分，和上游报文互转用 `pluginpayment.FormatAmount` 与 `ParseAmount`。读上游响应体用 `pluginpayment.ReadUpstreamBody`，它按 `MaxUpstreamResponseBytes`（64 KiB）截断。返回值必须是 `Action`，并且通过 `Action.Validate()`：`jump` 只接受 http(s) 绝对地址，`qrcode` 接受任意带 scheme 的绝对 URI（微信 `weixin://wxpay/bizpayurl?pr=...` 走这条），`html`、`jsapi`、`app`、`scan` 把内容放进 `Data`。
+3. `CreatePayment()`：`CreateRequest.Amount` 是分，和上游报文互转用 `pluginpayment.FormatAmount` 与 `ParseAmount`。读上游响应体用 `pluginpayment.ReadUpstreamBody`，它按 `MaxUpstreamResponseBytes`（64 KiB）截断。返回值必须是 `Action`，并且通过 `Action.Validate()`：`jump` 只接受 http(s) 绝对地址，`qrcode`/`urlscheme` 只接受白名单 scheme（http(s)/weixin/alipays/alipayqr/uppay/unionpay/wxpay/tenpay/mqqapi；qrcode 另允许 data:image 内联码，见 `pluginpayment.SafeURLScheme`），微信 `weixin://wxpay/bizpayurl?pr=...` 走的就是白名单，`html`、`jsapi`、`app`、`scan` 把内容放进 `Data`。
 4. `ConfigFields()`：`Type` 取 `text`、`password`、`url`、`textarea`、`select`，`Label` 不能为空，`Secret: true` 的字段管理端不回显。整份渠道配置由主密钥加密后存 `payment_channels.config_encrypted`，明文不落库。
 5. `VerifyCallback()`：验签失败返回 `ErrCallbackRejected`（处理器回 HTTP 401），配置缺项返回 `ErrInvalidConfiguration`（HTTP 500）。`CallbackResult.Amount` 必须换算成分，处理器拿它和订单金额逐分比对。上游只认自定义回执时填 `CallbackResult.Ack`，比如汇付要 `RECV_ORD_ID_<trade_no>`；留空表示回 `success`。
 6. 注册：在 `internal/platform/app/app.go` 的插件列表里加 `plugins.Register(<pkg>.New(nil))`。注册表按 code 去重，重复注册或 metadata 非法会让进程启动失败。

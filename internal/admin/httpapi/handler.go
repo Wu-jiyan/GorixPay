@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	channelconfig "gorixpay/internal/channel/config"
 	channelrouter "gorixpay/internal/channel/router"
 	financemodel "gorixpay/internal/finance/model"
@@ -149,7 +150,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, con
 		option(handler)
 	}
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
-	admin.Use(handler.audit)
+	admin.Use(audit.Middleware(handler.db))
 	admin.GET("/dashboard", handler.dashboard)
 	admin.GET("/settings", handler.settings)
 	admin.PUT("/settings/:key", handler.updateSetting)

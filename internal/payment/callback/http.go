@@ -107,6 +107,19 @@ func (handler *EpayHandler) callback(ctx *gin.Context) {
 		ctx.String(http.StatusNotFound, "fail")
 		return
 	}
+	// 订单必须真的是从这个通道发出去支付的：以前只按 trade_no 查单就入账，
+	// 任何通道（或拿到某个通道密钥的人）都能替别人的订单确认收款，把钱记到
+	// 从来没收到这笔钱的通道头上。没有 attempt 记录的老订单也拒绝——支付单
+	// 走通道就一定有 attempt，缺记录说明它不是这个通道的单。
+	routed, err := orderRoutedToChannel(ctx.Request.Context(), handler.db, order.ID, channel.ID)
+	if err != nil {
+		ctx.String(http.StatusInternalServerError, "fail")
+		return
+	}
+	if !routed {
+		ctx.String(http.StatusBadRequest, "fail")
+		return
+	}
 	channelTradeNo := strings.TrimSpace(ctx.Request.Form.Get("trade_no"))
 	if channelTradeNo == "" {
 		ctx.String(http.StatusBadRequest, "fail")

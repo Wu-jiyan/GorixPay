@@ -23,6 +23,11 @@ const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 // disabled, expired or used up. The caller must not reveal which one.
 var ErrInviteCodeInvalid = errors.New("invite code invalid")
 
+// ErrWeakPassword reports a registration password outside the platform length
+// policy. Registration used to accept four characters, which is short enough to
+// guess inside the lockout window.
+var ErrWeakPassword = errors.New("password does not meet the length policy")
+
 // InviteCodeConsumer validates and consumes one use of a registration invite
 // code. It is injected by the invitecode package so identity stays free of that
 // dependency.
@@ -78,6 +83,11 @@ func (service *Service) RegisterMerchantWithInvite(ctx context.Context, identifi
 	invite = strings.ToUpper(strings.TrimSpace(invite))
 	if identifier == "" || secret == "" {
 		return MerchantLogin{}, errors.New("identifier and password are required")
+	}
+	// Checked before the account row exists: a password outside 8-72 runes is
+	// refused here so every caller (HTTP, invite code, future imports) agrees.
+	if err := password.ValidatePolicy(secret); err != nil {
+		return MerchantLogin{}, fmt.Errorf("%w: %v", ErrWeakPassword, err)
 	}
 
 	var count int64

@@ -62,6 +62,25 @@ func (handler *Handler) refundOrder(ctx *gin.Context) {
 	if reason == "" {
 		reason = "管理员退款"
 	}
+	// 退款顺序是先让通道把钱退给买家、再扣商户余额。余额不足时通道已经退出去
+	// 了，ProcessRefund 的扣款随后失败，退款单永远停在 pending：买家拿到钱、
+	// 商户没被扣、账面只剩一张异常单。所以执行前先查可用余额，不够就在碰通道
+	// （以及写任何退款单）之前停下，商户补足余额后可以重新发起。
+	//
+	// 只拦 execute：execute=false 只是把申请登记下来等审核，钱一分没动。
+	if request.Execute {
+		available, err := handler.finance.AvailableBalance(ctx.Request.Context(), order.MerchantID)
+		if err != nil {
+			internalError(ctx)
+			return
+		}
+		if amount > available {
+			ctx.JSON(http.StatusConflict, gin.H{
+				"code": "insufficient_balance", "message": "商户可用余额不足，请先处理余额后重试",
+			})
+			return
+		}
+	}
 	refund, _, err := handler.finance.CreateRefund(ctx.Request.Context(), financeservice.CreateRefundRequest{
 		MerchantID:     order.MerchantID,
 		PaymentOrderID: order.ID,

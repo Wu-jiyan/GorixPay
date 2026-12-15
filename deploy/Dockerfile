@@ -14,7 +14,7 @@ RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM golang:1.21-alpine AS builder
+FROM golang:1.27-alpine AS builder
 ARG GOPROXY
 ENV GOPROXY=$GOPROXY
 ENV CGO_ENABLED=0

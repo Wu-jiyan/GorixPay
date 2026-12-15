@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	identityauth "gorixpay/internal/identity/auth"
 	identitymodel "gorixpay/internal/identity/model"
 	"gorixpay/internal/identity/session"
 	"gorixpay/internal/platform/secret"
+	"gorixpay/internal/security"
 	"gorixpay/internal/settings"
 
 	"github.com/google/uuid"
@@ -28,6 +30,13 @@ var (
 	ErrNotFound          = errors.New("record not found")
 	ErrExpired           = errors.New("ticket expired")
 	ErrPrincipalRequired = errors.New("principal is required")
+	// ErrAdminOAuthForbidden refuses an OAuth sign-in for an administrator: the
+	// OAuth callback has no second factor, so it must never mint an administrator
+	// session.
+	ErrAdminOAuthForbidden = errors.New("administrator accounts cannot sign in with oauth")
+	// ErrBindLockedOut reports too many failed bind attempts for one ticket and
+	// source address.
+	ErrBindLockedOut = errors.New("too many failed bind attempts")
 )
 
 const (
@@ -42,6 +51,11 @@ const (
 	retention       = 24 * time.Hour
 	adminSession    = 12 * time.Hour
 	merchantSession = 7 * 24 * time.Hour
+
+	// bindFailureWindow and maxBindFailures bound password guessing through the
+	// bind endpoint, which is a login without a session.
+	bindFailureWindow = 15 * time.Minute
+	maxBindFailures   = 10
 )
 
 type Binding struct {
@@ -99,7 +113,10 @@ type ClientMetadata struct {
 
 // LoginResult matches the shape of the existing login endpoints.
 type LoginResult struct {
-	Token         string    `json:"token"`
+	// Token is omitted unless the wiring layer explicitly exposes session tokens
+	// in response bodies: the browser session is the HttpOnly cookie, so a token
+	// in the body is only a leak surface.
+	Token         string    `json:"token,omitempty"`
 	PrincipalType string    `json:"principal_type"`
 	ExpiresAt     time.Time `json:"expires_at"`
 }
@@ -118,7 +135,9 @@ type QRTicket struct {
 }
 
 type QRPoll struct {
-	Status    string     `json:"status"`
+	Status string `json:"status"`
+	// Token is dropped unless session tokens are explicitly exposed; the poll
+	// handler delivers it as the session cookie.
 	Token     string     `json:"token,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
@@ -130,17 +149,59 @@ type Service struct {
 	publicURL string
 	now       func() time.Time
 	injected  map[string]Provider
+	// challenge is the login hook (captcha, TOTP, lockout) the bind endpoint
+	// borrows from internal/security. Nil falls back to building one from db.
+	challenge identityauth.Challenge
+	// bindFailures counts failed bind attempts per ticket and source address.
+	// The map is owned by a pointer so copies of the service share it.
+	bindFailures *bindFailureTracker
+	// sessionTokensInBody mirrors the session token into JSON response bodies.
+	// Off by default: the cookie is the transport, and a body token is readable
+	// by any script on the page.
+	sessionTokensInBody bool
 }
 
-func New(db *gorm.DB, sessions *session.Service, cipher *secret.Cipher, publicURL string) *Service {
-	return &Service{
-		db:        db,
-		sessions:  sessions,
-		cipher:    cipher,
-		publicURL: strings.TrimRight(strings.TrimSpace(publicURL), "/"),
-		now:       time.Now,
-		injected:  map[string]Provider{},
+// Option tweaks the service at construction time.
+type Option func(*Service)
+
+// WithSessionTokensInBody exposes the session token in JSON bodies. Wire it only
+// for non-production environments that drive the API with bearer tokens.
+func WithSessionTokensInBody(enabled bool) Option {
+	return func(service *Service) { service.sessionTokensInBody = enabled }
+}
+
+// WithLoginChallenge injects the security service the bind endpoint consults for
+// captcha, TOTP and lockout. Without it the service builds the same hook from its
+// own database handle, so the bind path is never challenge-free.
+func WithLoginChallenge(challenge identityauth.Challenge) Option {
+	return func(service *Service) { service.challenge = challenge }
+}
+
+func New(db *gorm.DB, sessions *session.Service, cipher *secret.Cipher, publicURL string, options ...Option) *Service {
+	service := &Service{
+		db:           db,
+		sessions:     sessions,
+		cipher:       cipher,
+		publicURL:    strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		now:          time.Now,
+		injected:     map[string]Provider{},
+		bindFailures: newBindFailureTracker(),
 	}
+	for _, option := range options {
+		if option != nil {
+			option(service)
+		}
+	}
+	return service
+}
+
+// WithChallenge injects the security service used by the bind endpoint. The
+// wiring layer may pass the same instance the password login uses; without it
+// the service builds an equivalent one so the bind path is never challenge-free.
+func (service *Service) WithChallenge(challenge identityauth.Challenge) *Service {
+	copied := *service
+	copied.challenge = challenge
+	return &copied
 }
 
 // WithProviders overrides provider construction, which is how tests inject a
@@ -305,6 +366,12 @@ func (service *Service) Callback(ctx context.Context, providerName, code, stateT
 		return LoginResult{}, err
 	}
 	principalType := identitymodel.PrincipalType(binding.PrincipalType)
+	// The OAuth callback proves possession of a provider account, never a
+	// password plus a TOTP code, so an administrator binding would hand out a
+	// twelve hour session with the second factor skipped.
+	if principalType == identitymodel.PrincipalAdministrator {
+		return LoginResult{}, ErrAdminOAuthForbidden
+	}
 	token, created, err := service.sessions.Create(ctx, principalType, binding.PrincipalID, sessionTTL(principalType), meta.IPAddress, meta.UserAgent)
 	if err != nil {
 		return LoginResult{}, err
@@ -319,13 +386,20 @@ func (service *Service) Bind(ctx context.Context, bindTicket, identifier, passwo
 	if err != nil {
 		return LoginResult{}, err
 	}
-	authService := identityauth.NewService(service.db, service.sessions)
-	login, err := authService.LoginMerchant(ctx, identifier, password, identityauth.LoginMetadata{
+	// Bind is a password login reachable without a session, so it carries its own
+	// failure counter on top of the identifier lockout inside the auth service.
+	failureKey := bindFailureKey(bindTicket, meta.IPAddress)
+	if service.bindFailures.blocked(failureKey, service.now().UTC()) {
+		return LoginResult{}, ErrBindLockedOut
+	}
+	login, err := service.loginService().LoginMerchant(ctx, identifier, password, identityauth.LoginMetadata{
 		IPAddress: meta.IPAddress, UserAgent: meta.UserAgent,
 	})
 	if err != nil {
+		service.bindFailures.fail(failureKey, service.now().UTC())
 		return LoginResult{}, err
 	}
+	service.bindFailures.clear(failureKey)
 	now := service.now().UTC()
 	var existing Binding
 	err = service.db.WithContext(ctx).Where("provider = ? AND open_id = ?", payload.Provider, payload.OpenID).First(&existing).Error
@@ -585,6 +659,88 @@ func sessionTTL(principalType identitymodel.PrincipalType) time.Duration {
 		return adminSession
 	}
 	return merchantSession
+}
+
+// loginService builds the auth service Bind runs its password login through.
+// The security hook is always attached: a challenge-free auth service would turn
+// the bind endpoint into an unlimited password guessing oracle, which is exactly
+// what the lockout, captcha and TOTP hooks exist to stop.
+func (service *Service) loginService() *identityauth.Service {
+	authService := identityauth.NewService(service.db, service.sessions)
+	if service.challenge != nil {
+		return authService.WithChallenge(service.challenge)
+	}
+	return authService.WithChallenge(security.New(service.db, service.cipher))
+}
+
+type bindFailureEntry struct {
+	count   int
+	expires time.Time
+}
+
+// bindFailureTracker rate limits the bind endpoint per ticket and source
+// address. It is intentionally in memory: the window is fifteen minutes, so
+// losing the counters to a restart only re-opens the window once.
+type bindFailureTracker struct {
+	mutex   sync.Mutex
+	entries map[string]bindFailureEntry
+}
+
+func newBindFailureTracker() *bindFailureTracker {
+	return &bindFailureTracker{entries: map[string]bindFailureEntry{}}
+}
+
+// bindFailureKey hashes the ticket so the limiter never keeps a usable ticket in
+// memory, and pairs it with the source address.
+func bindFailureKey(bindTicket, clientIP string) string {
+	return hashToken(strings.TrimSpace(bindTicket)) + "|" + strings.TrimSpace(clientIP)
+}
+
+func (tracker *bindFailureTracker) blocked(key string, now time.Time) bool {
+	if tracker == nil {
+		return false
+	}
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+	entry, found := tracker.entries[key]
+	if !found {
+		return false
+	}
+	if !entry.expires.After(now) {
+		delete(tracker.entries, key)
+		return false
+	}
+	return entry.count >= maxBindFailures
+}
+
+func (tracker *bindFailureTracker) fail(key string, now time.Time) {
+	if tracker == nil {
+		return
+	}
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+	entry := tracker.entries[key]
+	if !entry.expires.After(now) {
+		entry = bindFailureEntry{}
+	}
+	entry.count++
+	entry.expires = now.Add(bindFailureWindow)
+	// Expired keys are dropped on write so the map cannot grow without bound.
+	for existingKey, existing := range tracker.entries {
+		if !existing.expires.After(now) {
+			delete(tracker.entries, existingKey)
+		}
+	}
+	tracker.entries[key] = entry
+}
+
+func (tracker *bindFailureTracker) clear(key string) {
+	if tracker == nil {
+		return
+	}
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+	delete(tracker.entries, key)
 }
 
 func validateRedirectPath(raw string) (string, error) {

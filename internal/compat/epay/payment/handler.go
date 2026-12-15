@@ -266,7 +266,12 @@ func selectSubmitParameters(ctx *gin.Context) {
 
 // cashierRedirectScript is the inline script of
 // Epay/includes/lib/api/Pay.php:161, including the urlencoded base64 sitename
-// parameter the cashier page expects.
+// parameter the cashier page expects. The target sits in a single-quoted JS
+// string inside a <script> block: escape backslashes and quotes so it cannot
+// break out of the literal, and rewrite < / > as \u003c / \u003e so a hostile
+// target containing "</script>" cannot terminate the script block. HTML entity
+// escaping is deliberately NOT used here — entities are not decoded inside
+// <script>, and &amp; would corrupt the sitename query parameter.
 func cashierRedirectScript(cashierURL, sitename string) string {
 	encoded := url.QueryEscape(base64.StdEncoding.EncodeToString([]byte(html.EscapeString(sitename))))
 	target := cashierURL
@@ -275,6 +280,10 @@ func cashierRedirectScript(cashierURL, sitename string) string {
 	} else {
 		target += "?sitename=" + encoded
 	}
+	target = strings.ReplaceAll(target, `\`, `\\`)
+	target = strings.ReplaceAll(target, `'`, `\'`)
+	target = strings.ReplaceAll(target, `<`, `\u003c`)
+	target = strings.ReplaceAll(target, `>`, `\u003e`)
 	return "<script>window.location.replace('" + target + "');</script>"
 }
 

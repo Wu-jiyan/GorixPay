@@ -77,16 +77,26 @@ func setSetting(t *testing.T, db *gorm.DB, key, value string) {
 	}
 }
 
+// enableTestPage turns the page on for the given demo merchant. The page is off
+// by default now, so every test that expects it to work has to opt in exactly the
+// way an operator does: 站点设置里的开关加演示商户 pid。
+func enableTestPage(t *testing.T, db *gorm.DB, pid string) {
+	t.Helper()
+	setSetting(t, db, SettingTestEnabled, "true")
+	setSetting(t, db, SettingTestPID, pid)
+}
+
 // TestTestPageOffersOnlyPayableMethods pins the filter that keeps the page from
 // advertising a method the payer cannot actually use.
 func TestTestPageOffersOnlyPayableMethods(t *testing.T) {
-	service, _ := testPageFixture(t, "testpage-methods", "alipay")
+	service, db := testPageFixture(t, "testpage-methods", "alipay")
+	enableTestPage(t, db, "2002")
 	page, err := service.TestPage(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !page.Enabled {
-		t.Fatalf("page should be enabled by default: %+v", page)
+		t.Fatalf("page should be enabled once configured: %+v", page)
 	}
 	if len(page.Methods) != 1 || page.Methods[0].Code != "alipay" {
 		t.Fatalf("methods = %+v, want only alipay", page.Methods)
@@ -106,12 +116,63 @@ func TestTestPageOffersOnlyPayableMethods(t *testing.T) {
 	if page.Merchant == "" {
 		t.Fatal("the page must name the demo merchant it pays into")
 	}
+	if page.Merchant != "商户二" {
+		t.Fatalf("merchant = %q, want the configured demo merchant", page.Merchant)
+	}
+}
+
+// TestTestPageIsOffUntilTheOperatorConfiguresIt pins the default: the page pays
+// real money into a real merchant, so a fresh install must not hand it out to
+// anonymous visitors before an operator chooses that merchant.
+func TestTestPageIsOffUntilTheOperatorConfiguresIt(t *testing.T) {
+	service, db := testPageFixture(t, "testpage-default-off", "alipay")
+
+	page, err := service.TestPage(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Enabled || page.Reason == "" {
+		t.Fatalf("page = %+v, want disabled with a reason", page)
+	}
+	if page.Merchant != "" || len(page.Methods) != 0 {
+		t.Fatalf("a disabled page must not advertise anything: %+v", page)
+	}
+	if _, err := service.CreatePublicTestOrder(context.Background(), "alipay", 1, "203.0.113.9"); !errors.Is(err, ErrTestPageDisabled) {
+		t.Fatalf("create = %v, want ErrTestPageDisabled", err)
+	}
+	_ = db
+}
+
+// TestTestPageDoesNotFallBackToTheOldestMerchant pins the removed fallback: with
+// the switch on but no pid, the page stays disabled instead of paying into
+// whichever merchant registered first — that merchant never opted in.
+func TestTestPageDoesNotFallBackToTheOldestMerchant(t *testing.T) {
+	service, db := testPageFixture(t, "testpage-no-fallback", "alipay")
+	setSetting(t, db, SettingTestEnabled, "true")
+
+	page, err := service.TestPage(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Enabled {
+		t.Fatalf("page enabled without a configured merchant: %+v", page)
+	}
+	if page.Merchant != "" {
+		t.Fatalf("page picked a merchant on its own: %q", page.Merchant)
+	}
+	if !strings.Contains(page.Reason, SettingTestPID) {
+		t.Fatalf("reason should name the missing setting: %q", page.Reason)
+	}
+	if _, err := service.CreatePublicTestOrder(context.Background(), "alipay", 1, "203.0.113.9"); !errors.Is(err, ErrTestMerchantMissing) {
+		t.Fatalf("create = %v, want ErrTestMerchantMissing", err)
+	}
 }
 
 // TestTestPageHonoursTheKillSwitch keeps the operator able to close the page:
 // both the form and the create call must refuse.
 func TestTestPageHonoursTheKillSwitch(t *testing.T) {
 	service, db := testPageFixture(t, "testpage-disabled", "alipay")
+	enableTestPage(t, db, "2002")
 	setSetting(t, db, SettingTestEnabled, "false")
 
 	page, err := service.TestPage(context.Background())
@@ -128,6 +189,7 @@ func TestTestPageHonoursTheKillSwitch(t *testing.T) {
 
 func TestTestPageRejectsAmountOutOfRange(t *testing.T) {
 	service, db := testPageFixture(t, "testpage-amount", "alipay")
+	enableTestPage(t, db, "2002")
 	setSetting(t, db, SettingTestMaxCents, "50")
 
 	for _, amount := range []int64{0, -1, 51} {
@@ -141,6 +203,7 @@ func TestTestPageRejectsAmountOutOfRange(t *testing.T) {
 // trusting the caller: the third order from one IP is refused at a limit of 2.
 func TestTestPageRateLimitsPerClientIP(t *testing.T) {
 	service, db := testPageFixture(t, "testpage-quota", "alipay")
+	enableTestPage(t, db, "2002")
 	setSetting(t, db, SettingTestHourlyLimit, "2")
 	ctx := context.Background()
 
@@ -177,7 +240,8 @@ func TestTestPageRateLimitsPerClientIP(t *testing.T) {
 // TestTestPageRejectsAMethodWithoutChannel stops a hand-crafted request for a
 // method the page never offered.
 func TestTestPageRejectsAMethodWithoutChannel(t *testing.T) {
-	service, _ := testPageFixture(t, "testpage-nomethod", "alipay")
+	service, db := testPageFixture(t, "testpage-nomethod", "alipay")
+	enableTestPage(t, db, "2002")
 	if _, err := service.CreatePublicTestOrder(context.Background(), "wxpay", 1, "203.0.113.9"); !errors.Is(err, ErrPaymentTypeUnavailable) {
 		t.Fatalf("wxpay = %v, want ErrPaymentTypeUnavailable", err)
 	}
@@ -190,7 +254,7 @@ func TestTestPageRejectsAMethodWithoutChannel(t *testing.T) {
 // must belong to the merchant the operator chose, not the first row.
 func TestTestPageUsesTheConfiguredDemoMerchant(t *testing.T) {
 	service, db := testPageFixture(t, "testpage-pid", "alipay")
-	setSetting(t, db, SettingTestPID, "2002")
+	enableTestPage(t, db, "2002")
 
 	order, err := service.CreatePublicTestOrder(context.Background(), "alipay", 1, "203.0.113.9")
 	if err != nil {

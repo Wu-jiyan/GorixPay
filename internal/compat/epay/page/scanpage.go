@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gorixpay/internal/payment/model"
+	pluginpayment "gorixpay/internal/plugin/payment"
 )
 
 // scanPage is the data behind the per-channel scan page. The layout follows
@@ -135,7 +136,13 @@ func (handler *Handler) scanPageData(ctx context.Context, order model.Order, con
 		page.Recipe = "没打开支付宝时，复制链接在支付宝或手机浏览器里粘贴打开。"
 	default:
 		page.Title = "完成支付"
-		page.PrimaryHref = template.URL(qrContent) //nolint:gosec // channel url
+		// 通道给的链接先过 scheme 白名单再进 href：template.URL 会跳过
+		// html/template 的 url 过滤，直接放行会把 javascript: 原样写进页面。
+		// 存量的 action_payload（库里已有的 attempts）也会走到这里，所以这层
+		// 不能只靠 pluginpayment.Action.Validate 的入口校验。
+		if pluginpayment.SafeURLScheme(qrContent) {
+			page.PrimaryHref = template.URL(qrContent) //nolint:gosec // scheme already whitelisted
+		}
 		page.PrimaryLabel = "打开支付页"
 		page.ActionTitle = "继续支付"
 		page.Recipe = "如果二维码打不开，复制上面的链接在手机浏览器里打开。"

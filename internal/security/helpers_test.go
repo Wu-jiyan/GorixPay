@@ -48,7 +48,7 @@ func newFixture(t *testing.T, name string) *fixture {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(
-		&identitymodel.Administrator{}, &identitymodel.Session{},
+		&identitymodel.Administrator{}, &identitymodel.Merchant{}, &identitymodel.Session{},
 		&AdminTOTP{}, &LoginAttempt{}, &CaptchaChallenge{}, &systemSetting{},
 	); err != nil {
 		t.Fatal(err)

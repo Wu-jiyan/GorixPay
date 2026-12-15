@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 
 	"github.com/gin-gonic/gin"
@@ -37,6 +38,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc) {
 	}
 	// Use() on an existing group only affects the routes registered below it.
 	admin.Use(sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(db))
 
 	admin.GET("/groups", service.list)
 	admin.POST("/groups", service.create)

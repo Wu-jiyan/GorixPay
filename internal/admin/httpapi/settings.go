@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	audit "gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	"gorixpay/internal/settings"
 
@@ -27,18 +28,9 @@ func (systemSetting) TableName() string {
 	return "system_settings"
 }
 
-type auditEvent struct {
-	ID        string    `gorm:"type:varchar(36);primaryKey" json:"id"`
-	EventType string    `gorm:"type:varchar(100);not null" json:"event_type"`
-	ActorType string    `gorm:"type:varchar(50);not null" json:"actor_type"`
-	ActorID   *string   `gorm:"type:varchar(36)" json:"actor_id"`
-	Payload   string    `gorm:"type:text;not null" json:"payload"`
-	CreatedAt time.Time `gorm:"not null" json:"created_at"`
-}
-
-func (auditEvent) TableName() string {
-	return "audit_events"
-}
+// auditEvent 是共享审计包事件的别名：admin 组自带的列表端点与各管理组挂载的
+// audit.Middleware 写的是同一张 audit_events 表。
+type auditEvent = audit.Event
 
 var allowedSettings = map[string]bool{
 	"site.name":        true,
@@ -344,28 +336,4 @@ func (handler *Handler) auditEvents(ctx *gin.Context) {
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"items": items, "total": total, "page": page, "page_size": size})
-}
-
-func (handler *Handler) audit(ctx *gin.Context) {
-	ctx.Next()
-	if ctx.Request.Method == http.MethodGet || ctx.Request.Method == http.MethodHead || ctx.Request.Method == http.MethodOptions {
-		return
-	}
-	identity := identityhttp.MustSession(ctx)
-	payload, err := json.Marshal(map[string]any{
-		"method":      ctx.Request.Method,
-		"path":        ctx.FullPath(),
-		"status":      ctx.Writer.Status(),
-		"resource_id": ctx.Param("id"),
-		"request_id":  ctx.GetHeader("X-Request-ID"),
-	})
-	if err != nil {
-		return
-	}
-	actorID := identity.PrincipalID
-	event := auditEvent{
-		ID: uuid.NewString(), EventType: "admin.http." + strings.ToLower(ctx.Request.Method),
-		ActorType: string(identity.PrincipalType), ActorID: &actorID, Payload: string(payload), CreatedAt: time.Now().UTC(),
-	}
-	_ = handler.db.WithContext(ctx.Request.Context()).Create(&event).Error
 }

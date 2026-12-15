@@ -148,6 +148,17 @@ func (handler *Handler) payCodePage(ctx *gin.Context) {
 		ctx.String(http.StatusNotFound, `<p>收款码无效</p>`)
 		return
 	}
+	// 这条路由不需要登录，并且直接建商户的单：先按 (pid, 来源 IP) 过一遍配额，
+	// 打开页面也算一次，免得有人拿脚本反复刷表单。
+	pidValue, parseErr := strconv.ParseInt(pid, 10, 64)
+	if parseErr != nil {
+		// 解不出 pid 的请求建不出单，但同样要算配额，否则垃圾请求可以无限刷。
+		pidValue = 0
+	}
+	if handler.service.payCodeRateLimited(pidValue, ctx.ClientIP()) {
+		handler.payCodeFailure(ctx, http.StatusTooManyRequests, "操作过于频繁，请稍后再试")
+		return
+	}
 	ctx.Header("Content-Type", "text/html; charset=utf-8")
 	ctx.String(http.StatusOK, payCodePageHTML(paymentType, pid, amount))
 }
@@ -170,7 +181,11 @@ func (handler *Handler) payCodeSubmit(ctx *gin.Context) {
 		handler.payCodeFailure(ctx, http.StatusBadRequest, "支付金额超出上限")
 		return
 	}
-	order, err := handler.service.CreatePayCodeOrder(ctx.Request.Context(), pid, amount, paymentType)
+	if handler.service.payCodeRateLimited(pid, ctx.ClientIP()) {
+		handler.payCodeFailure(ctx, http.StatusTooManyRequests, "操作过于频繁，请稍后再试")
+		return
+	}
+	order, err := handler.service.CreatePayCodeOrder(ctx.Request.Context(), pid, amount, paymentType, ctx.ClientIP())
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -241,6 +256,10 @@ func writeError(ctx *gin.Context, err error) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"code": "payment_type_unavailable", "message": "该支付方式不可用"})
 	case errors.Is(err, ErrTestPageDisabled):
 		ctx.JSON(http.StatusForbidden, gin.H{"code": "test_disabled", "message": "站点未开放支付测试"})
+	case errors.Is(err, ErrTestMerchantMissing):
+		ctx.JSON(http.StatusForbidden, gin.H{"code": "test_merchant_missing", "message": "站点未配置支付测试商户"})
+	case errors.Is(err, ErrPayCodeRateLimited):
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"code": "pay_code_rate_limited", "message": "操作过于频繁，请稍后再试"})
 	case errors.Is(err, ErrTestRateLimited):
 		ctx.JSON(http.StatusTooManyRequests, gin.H{"code": "test_rate_limited", "message": "测试下单过于频繁，请稍后再试"})
 	case errors.Is(err, channelrouter.ErrNoAvailableChannel):

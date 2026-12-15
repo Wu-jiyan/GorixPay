@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	paymentservice "gorixpay/internal/payment/service"
 
@@ -88,6 +89,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, dep
 	device.POST("/printer/ack", service.printerAck)
 
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(db))
 	admin.GET("/voice-devices", service.listVoiceDevices)
 	admin.POST("/voice-devices", service.createVoiceDevice)
 	admin.PUT("/voice-devices/:id", service.updateVoiceDevice)

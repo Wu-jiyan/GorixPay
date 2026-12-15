@@ -3,11 +3,14 @@ package security
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	identityauth "gorixpay/internal/identity/auth"
+	identitymodel "gorixpay/internal/identity/model"
+	"gorixpay/internal/identity/password"
 )
 
 func newAuthService(fixture *fixture) *identityauth.Service {
@@ -167,5 +170,118 @@ func TestLoginLockoutStopsPasswordGuessing(t *testing.T) {
 	// A different identifier is unaffected by another account's failures.
 	if _, err := authService.LoginAdministrator(ctx, "someone-else", testPassword, identityauth.LoginMetadata{}); !errors.Is(err, identityauth.ErrInvalidCredentials) {
 		t.Fatalf("unrelated identifier err=%v, want invalid credentials", err)
+	}
+}
+
+// TestLockoutCountsOneMerchantAcrossIdentifierForms pins the normalised counter
+// key: one merchant answers to an email, a phone number and a legacy uid, and
+// rotating between those spellings must not reset the lockout.
+func TestLockoutCountsOneMerchantAcrossIdentifierForms(t *testing.T) {
+	fixture := newFixture(t, "security-login-lockout-merchant")
+	ctx := context.Background()
+	email := "shop@example.test"
+	phone := "13900000000"
+	legacyUID := int64(7001)
+	hash, err := password.Hash(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merchant := identitymodel.Merchant{
+		ID: "merchant-lockout", LegacyUID: &legacyUID, Email: &email, Phone: &phone,
+		PasswordHash: &hash, DisplayName: "shop", Status: identitymodel.StatusActive,
+		CreatedAt: fixture.now, UpdatedAt: fixture.now,
+	}
+	if err := fixture.db.Create(&merchant).Error; err != nil {
+		t.Fatal(err)
+	}
+	authService := newAuthService(fixture)
+	forms := []string{email, phone, "7001"}
+	for attempt := 0; attempt < maxLoginFailures; attempt++ {
+		identifier := forms[attempt%len(forms)]
+		if _, err := authService.LoginMerchant(ctx, identifier, "wrong-password", identityauth.LoginMetadata{IPAddress: "198.51.100.7"}); !errors.Is(err, identityauth.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d with %q err=%v", attempt, identifier, err)
+		}
+	}
+	for _, identifier := range forms {
+		if _, err := authService.LoginMerchant(ctx, identifier, testPassword, identityauth.LoginMetadata{IPAddress: "198.51.100.7"}); !errors.Is(err, identityauth.ErrLockedOut) {
+			t.Fatalf("login as %q err=%v, want ErrLockedOut", identifier, err)
+		}
+	}
+	attempts := fixture.loginAttempts(t)
+	if len(attempts) != maxLoginFailures {
+		t.Fatalf("attempts=%d want %d", len(attempts), maxLoginFailures)
+	}
+	for _, attempt := range attempts {
+		if attempt.Identifier != merchantSubjectPrefix+merchant.ID {
+			t.Fatalf("identifier not normalised: %+v", attempt)
+		}
+	}
+}
+
+// TestLockoutCountsFailuresPerSourceAddress pins the second dimension: an
+// address spraying many accounts is stopped even when none of those accounts
+// reaches its own threshold.
+func TestLockoutCountsFailuresPerSourceAddress(t *testing.T) {
+	fixture := newFixture(t, "security-login-lockout-ip")
+	ctx := context.Background()
+	authService := newAuthService(fixture)
+	sprayIP := "203.0.113.44"
+	for index := 0; index < maxClientIPFailures; index++ {
+		identifier := fmt.Sprintf("spray-%d", index)
+		if _, err := authService.LoginAdministrator(ctx, identifier, "wrong-password", identityauth.LoginMetadata{IPAddress: sprayIP}); !errors.Is(err, identityauth.ErrInvalidCredentials) {
+			t.Fatalf("spray attempt %d err=%v", index, err)
+		}
+	}
+	if _, err := authService.LoginAdministrator(ctx, testUsername, testPassword, identityauth.LoginMetadata{IPAddress: sprayIP}); !errors.Is(err, identityauth.ErrLockedOut) {
+		t.Fatalf("spraying address err=%v, want ErrLockedOut", err)
+	}
+	// Another source address with a clean record still logs in.
+	if _, err := authService.LoginAdministrator(ctx, testUsername, testPassword, identityauth.LoginMetadata{IPAddress: "203.0.113.45"}); err != nil {
+		t.Fatalf("clean address err=%v", err)
+	}
+}
+
+// TestLockedOutAttemptsAreNotRecorded pins the anti extension rule: each request
+// against an already locked account must not add a failure row, otherwise every
+// request would push the window forward and the lockout could never end.
+func TestLockedOutAttemptsAreNotRecorded(t *testing.T) {
+	fixture := newFixture(t, "security-login-lockout-noextend")
+	ctx := context.Background()
+	authService := newAuthService(fixture)
+	clientIP := "192.0.2.10"
+	for attempt := 0; attempt < maxLoginFailures; attempt++ {
+		if _, err := authService.LoginAdministrator(ctx, testUsername, "wrong-password", identityauth.LoginMetadata{IPAddress: clientIP}); !errors.Is(err, identityauth.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d err=%v", attempt, err)
+		}
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		if _, err := authService.LoginAdministrator(ctx, testUsername, "wrong-password", identityauth.LoginMetadata{IPAddress: clientIP}); !errors.Is(err, identityauth.ErrLockedOut) {
+			t.Fatalf("locked attempt %d err=%v", attempt, err)
+		}
+	}
+	if attempts := fixture.loginAttempts(t); len(attempts) != maxLoginFailures {
+		t.Fatalf("locked attempts extended the window: %d rows, want %d", len(attempts), maxLoginFailures)
+	}
+	// The lockout still ends with the window that the first failures opened.
+	fixture.advance(loginLockoutWindow + time.Minute)
+	if _, err := authService.LoginAdministrator(ctx, testUsername, testPassword, identityauth.LoginMetadata{IPAddress: clientIP}); err != nil {
+		t.Fatalf("login after the window err=%v", err)
+	}
+}
+
+// TestLoginAllowedAllowsWhenAuditTableIsUnreadable pins the availability side of
+// the audit: a broken login_attempts table is reported and the login proceeds.
+func TestLoginAllowedAllowsWhenAuditTableIsUnreadable(t *testing.T) {
+	fixture := newFixture(t, "security-login-audit-broken")
+	ctx := context.Background()
+	if err := fixture.db.Migrator().DropTable(&LoginAttempt{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.service.LoginAllowed(ctx, loginPrincipalAdmin, testUsername, "192.0.2.20"); err != nil {
+		t.Fatalf("unreadable audit table must not lock the account: %v", err)
+	}
+	authService := newAuthService(fixture)
+	if _, err := authService.LoginAdministrator(ctx, testUsername, testPassword, identityauth.LoginMetadata{IPAddress: "192.0.2.20"}); err != nil {
+		t.Fatalf("failed audit write must not block a login: %v", err)
 	}
 }

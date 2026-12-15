@@ -26,14 +26,23 @@ func (handler *Handler) secureCookies() bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(handler.publicURL)), "https://")
 }
 
+// trimSessionToken drops the token before the body is written unless the
+// service was explicitly configured to expose session tokens (non-production
+// deployments driving the API with bearer tokens).
+func (handler *Handler) trimSessionToken(token *string) {
+	if handler.service == nil || !handler.service.sessionTokensInBody {
+		*token = ""
+	}
+}
+
 // Register mounts the OAuth and QR login routes on the authenticated /api/v1
 // group. It returns the service so the caller can reuse it (for example to run
 // periodic cleanup of expired tickets).
-func Register(group *gin.RouterGroup, db *gorm.DB, sessions *session.Service, cipher *secret.Cipher, publicURL string) *Service {
+func Register(group *gin.RouterGroup, db *gorm.DB, sessions *session.Service, cipher *secret.Cipher, publicURL string, options ...Option) *Service {
 	if group == nil || db == nil || sessions == nil {
 		return nil
 	}
-	service := New(db, sessions, cipher, publicURL)
+	service := New(db, sessions, cipher, publicURL, options...)
 	register(group, service, sessions)
 	return service
 }
@@ -52,7 +61,9 @@ func RegisterWithProviders(group *gin.RouterGroup, db *gorm.DB, sessions *sessio
 
 func register(group *gin.RouterGroup, service *Service, sessions *session.Service) {
 	handler := &Handler{service: service, publicURL: service.publicURL}
-	authenticate := identityhttp.Authenticate(sessions)
+	// The merchant routes re-check the account status on every request, so a
+	// disabled merchant loses its OAuth and QR management access immediately.
+	authenticate := identityhttp.Authenticate(sessions, service.db)
 
 	public := group.Group("/auth")
 	public.GET("/oauth/:provider/authorize", handler.authorize)
@@ -110,6 +121,7 @@ func (handler *Handler) callback(ctx *gin.Context) {
 	// The SPA keeps no token in JavaScript: the browser session is the cookie, so
 	// a third party login must set it here.
 	identityhttp.WriteSessionCookie(ctx, result.Token, result.ExpiresAt, handler.secureCookies())
+	handler.trimSessionToken(&result.Token)
 	ctx.JSON(http.StatusOK, result)
 }
 
@@ -128,6 +140,10 @@ func (handler *Handler) bind(ctx *gin.Context) {
 		writeOAuthError(ctx, err)
 		return
 	}
+	// Binding signs the merchant in, and the session now travels only in the
+	// cookie, so this path has to set it just like the callback does.
+	identityhttp.WriteSessionCookie(ctx, result.Token, result.ExpiresAt, handler.secureCookies())
+	handler.trimSessionToken(&result.Token)
 	ctx.JSON(http.StatusOK, result)
 }
 
@@ -179,6 +195,7 @@ func (handler *Handler) qrPoll(ctx *gin.Context) {
 	if result.Status == statusConfirmed && result.Token != "" && result.ExpiresAt != nil {
 		identityhttp.WriteSessionCookie(ctx, result.Token, *result.ExpiresAt, handler.secureCookies())
 	}
+	handler.trimSessionToken(&result.Token)
 	ctx.JSON(http.StatusOK, result)
 }
 
@@ -233,6 +250,18 @@ func writeOAuthError(ctx *gin.Context, err error) {
 		ctx.JSON(http.StatusBadGateway, gin.H{"code": "provider_exchange_failed", "message": "oauth provider rejected the exchange"})
 	case errors.Is(err, identityauth.ErrInvalidCredentials):
 		ctx.JSON(http.StatusUnauthorized, gin.H{"code": "invalid_credentials", "message": "invalid credentials"})
+	case errors.Is(err, ErrAdminOAuthForbidden):
+		ctx.JSON(http.StatusForbidden, gin.H{"code": "admin_oauth_forbidden", "message": "管理员账号不支持 OAuth 登录，请使用口令+验证码"})
+	case errors.Is(err, ErrBindLockedOut):
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"code": "bind_locked_out", "message": "绑定尝试过于频繁，请稍后再试"})
+	case errors.Is(err, identityauth.ErrLockedOut):
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"code": "too_many_attempts", "message": "too many failed attempts, try again later"})
+	case errors.Is(err, identityauth.ErrCaptchaRequired):
+		ctx.JSON(http.StatusBadRequest, gin.H{"code": "captcha_required", "message": "captcha required"})
+	case errors.Is(err, identityauth.ErrCaptchaInvalid):
+		ctx.JSON(http.StatusBadRequest, gin.H{"code": "captcha_invalid", "message": "captcha invalid"})
+	case errors.Is(err, identityauth.ErrMerchantPending):
+		ctx.JSON(http.StatusForbidden, gin.H{"code": "merchant_pending", "message": "账号待审核，审核通过后即可绑定"})
 	case errors.Is(err, ErrInvalidBindTicket):
 		ctx.JSON(http.StatusBadRequest, gin.H{"code": "bind_ticket_invalid", "message": "bind ticket is invalid"})
 	case errors.Is(err, ErrBindTicketExpired):

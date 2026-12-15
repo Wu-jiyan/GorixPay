@@ -3,11 +3,13 @@ package oauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	identityauth "gorixpay/internal/identity/auth"
+	identitymodel "gorixpay/internal/identity/model"
 )
 
 func TestStateIsSingleUseAndExpires(t *testing.T) {
@@ -175,6 +177,137 @@ func TestBindingsListAndDelete(t *testing.T) {
 		t.Fatalf("delete again err=%v", err)
 	}
 }
+
+// TestCallbackRefusesAdministratorBinding pins the second factor: the OAuth
+// callback proves a provider account, never a password plus a TOTP code, so an
+// administrator binding must not produce a session.
+func TestCallbackRefusesAdministratorBinding(t *testing.T) {
+	fixture := newFixture(t, "oauth-callback-admin")
+	ctx := context.Background()
+	binding := Binding{
+		ID: "binding-admin", PrincipalType: string(identitymodel.PrincipalAdministrator), PrincipalID: "admin-1",
+		Provider: "wechat", OpenID: fixture.provider.identity.OpenID,
+		CreatedAt: fixture.clock.value, UpdatedAt: fixture.clock.value,
+	}
+	if err := fixture.db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	state, err := fixture.service.CreateState(ctx, "wechat", "/admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Callback(ctx, "wechat", "code-1", state, ClientMetadata{IPAddress: "127.0.0.1"}); !errors.Is(err, ErrAdminOAuthForbidden) {
+		t.Fatalf("administrator callback err=%v, want ErrAdminOAuthForbidden", err)
+	}
+	var sessions int64
+	if err := fixture.db.Model(&identitymodel.Session{}).Count(&sessions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 {
+		t.Fatalf("administrator callback created %d sessions", sessions)
+	}
+}
+
+// TestBindUsesTheLoginLockout pins the wiring the bind endpoint used to miss: it
+// must run through the same guarded login as the password form, so ten failures
+// lock the account even when the attempts come through another provider.
+func TestBindUsesTheLoginLockout(t *testing.T) {
+	fixture := newFixture(t, "oauth-bind-lockout-identifier")
+	ctx := context.Background()
+	ticket, err := fixture.service.issueBindTicket("wechat", fixture.provider.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < maxBindFailures; attempt++ {
+		// A fresh source address per attempt keeps the ticket counter and the
+		// per-address counter below their thresholds, so only the account lockout
+		// can stop the flow below.
+		meta := ClientMetadata{IPAddress: fmt.Sprintf("198.51.100.%d", attempt+10)}
+		if _, err := fixture.service.Bind(ctx, ticket, testEmail, "wrong-password", meta); !errors.Is(err, identityauth.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d err=%v", attempt, err)
+		}
+	}
+	if _, err := fixture.service.Bind(ctx, ticket, testEmail, testPassword, ClientMetadata{IPAddress: "203.0.113.200"}); !errors.Is(err, identityauth.ErrLockedOut) {
+		t.Fatalf("locked bind err=%v, want ErrLockedOut", err)
+	}
+}
+
+// TestBindRequiresCaptchaWhenTheSettingIsOn pins that the bind endpoint really is
+// challenge-aware: with the captcha switched on a password alone is not enough.
+func TestBindRequiresCaptchaWhenTheSettingIsOn(t *testing.T) {
+	fixture := newFixture(t, "oauth-bind-captcha")
+	ctx := context.Background()
+	if err := fixture.db.Create(&systemSetting{Key: "security.captcha_required", Value: "true"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := fixture.service.issueBindTicket("wechat", fixture.provider.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Bind(ctx, ticket, testEmail, testPassword, ClientMetadata{IPAddress: "198.51.100.60"}); !errors.Is(err, identityauth.ErrCaptchaRequired) {
+		t.Fatalf("bind without captcha err=%v, want ErrCaptchaRequired", err)
+	}
+}
+
+// TestBindThrottlesTicketAndAddress pins the in-memory limiter: one bind ticket is
+// good for ten password guesses from one address, whatever account is named.
+func TestBindThrottlesTicketAndAddress(t *testing.T) {
+	fixture := newFixture(t, "oauth-bind-throttle")
+	ctx := context.Background()
+	ticket, err := fixture.service.issueBindTicket("wechat", fixture.provider.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := ClientMetadata{IPAddress: "198.51.100.70"}
+	for attempt := 0; attempt < maxBindFailures; attempt++ {
+		identifier := fmt.Sprintf("guess-%d@example.test", attempt)
+		if _, err := fixture.service.Bind(ctx, ticket, identifier, "wrong-password", meta); !errors.Is(err, identityauth.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d err=%v", attempt, err)
+		}
+	}
+	if _, err := fixture.service.Bind(ctx, ticket, testEmail, testPassword, meta); !errors.Is(err, ErrBindLockedOut) {
+		t.Fatalf("throttled bind err=%v, want ErrBindLockedOut", err)
+	}
+	// Another address is unaffected by that ticket's failures.
+	if _, err := fixture.service.Bind(ctx, ticket, testEmail, testPassword, ClientMetadata{IPAddress: "198.51.100.71"}); err != nil {
+		t.Fatalf("clean address err=%v", err)
+	}
+}
+
+// TestWithChallengeOverridesTheLoginHook pins the injection point the wiring layer
+// can use instead of the built-in security service.
+func TestWithChallengeOverridesTheLoginHook(t *testing.T) {
+	fixture := newFixture(t, "oauth-bind-challenge")
+	ctx := context.Background()
+	service := fixture.service.WithChallenge(&stubChallenge{captchaRequired: true})
+	ticket, err := service.issueBindTicket("wechat", fixture.provider.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Bind(ctx, ticket, testEmail, testPassword, ClientMetadata{IPAddress: "198.51.100.80"}); !errors.Is(err, identityauth.ErrCaptchaRequired) {
+		t.Fatalf("injected challenge err=%v, want ErrCaptchaRequired", err)
+	}
+}
+
+// stubChallenge is a challenge that always demands a captcha, used to prove the
+// injected hook is the one the bind endpoint consults.
+type stubChallenge struct{ captchaRequired bool }
+
+func (stub *stubChallenge) CaptchaRequired(context.Context) (bool, error) {
+	return stub.captchaRequired, nil
+}
+
+func (stub *stubChallenge) VerifyCaptcha(context.Context, string, string) error {
+	return identityauth.ErrCaptchaInvalid
+}
+
+func (stub *stubChallenge) TOTPEnabled(context.Context, string) (bool, error) { return false, nil }
+
+func (stub *stubChallenge) VerifyTOTP(context.Context, string, string) error {
+	return identityauth.ErrTOTPInvalid
+}
+
+func (stub *stubChallenge) RecordLoginAttempt(context.Context, string, string, string, bool) {}
 
 func TestQRTicketLifecycle(t *testing.T) {
 	fixture := newFixture(t, "oauth-qr")

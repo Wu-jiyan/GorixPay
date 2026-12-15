@@ -52,6 +52,9 @@ func accessLog(logger *slog.Logger) gin.HandlerFunc {
 		ctx.Next()
 		logger.Info("http request",
 			"request_id", ctx.GetString("request_id"),
+			// 客户端 IP 是风控与溯源的第一手数据。TrustedProxies 已显式配置，
+			// 这里的 ClientIP 不会把代理地址误当成来源。
+			"client_ip", ctx.ClientIP(),
 			"method", ctx.Request.Method,
 			"path", ctx.Request.URL.Path,
 			"status", ctx.Writer.Status(),

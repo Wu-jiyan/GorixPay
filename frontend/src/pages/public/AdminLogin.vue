@@ -37,7 +37,9 @@ const rules: FormRules = {
 function nextTarget(fallback: string): string {
   const raw = route.query.next;
   const value = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return fallback;
+  // `/\host` is another way to spell a protocol relative URL once a browser or a
+  // router normalises the backslash, so it must be rejected with `//`.
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return fallback;
   if (value === '/login' || value === '/admin/login') return fallback;
   return value;
 }

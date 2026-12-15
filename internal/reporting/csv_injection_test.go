@@ -17,10 +17,24 @@ func TestNeutralizeCellDefusesFormulaPrefixes(t *testing.T) {
 		"@SUM(A1)":                        "'@SUM(A1)",
 		"\tcmd":                           "'\tcmd",
 		"\rcmd":                           "'\rcmd",
-		"招商银行":                            "招商银行",
-		"Alice":                           "Alice",
-		"":                                "",
-		"张三 6222":                         "张三 6222",
+		// A spreadsheet trims leading blanks before it parses a cell, so " =cmd"
+		// is a formula even though the first byte is a space.
+		" =cmd":   "' =cmd",
+		"  +1+1":  "'  +1+1",
+		" @SUM()": "' @SUM()",
+		// The UTF-8 BOM is swallowed the same way; Excel and WPS treat the cell
+		// behind it as the first one.
+		"\uFEFF=cmd":     "'\uFEFF=cmd",
+		"\uFEFF@SUM(A1)": "'\uFEFF@SUM(A1)",
+		"\uFEFF =cmd":    "'\uFEFF =cmd",
+		// A trigger behind blanks is defused too: "= …" is still a formula to the
+		// spreadsheet, and prefixing it costs the merchant nothing.
+		" = 空格开头": "' = 空格开头",
+		"招商银行":    "招商银行",
+		"Alice":   "Alice",
+		"":        "",
+		"张三 6222": "张三 6222",
+		"\uFEFF":  "\uFEFF",
 	}
 	for input, expected := range cases {
 		if got := neutralizeCell(input); got != expected {

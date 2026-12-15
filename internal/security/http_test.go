@@ -20,7 +20,10 @@ func newHTTPRouter(t *testing.T, fixture *fixture) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	identityhttp.Register(router.Group("/api/v1"), newAuthService(fixture), fixture.sessions)
+	// The suite authenticates with bearer tokens, so the login bodies keep the
+	// token the same way the non-production wiring does.
+	identityhttp.Register(router.Group("/api/v1"), newAuthService(fixture), fixture.sessions,
+		identityhttp.WithSessionTokensInBody(true))
 	Register(router.Group("/api/v1"), identityhttp.Authenticate(fixture.sessions), fixture.service)
 	return router
 }
@@ -208,6 +211,9 @@ func TestLoginHTTPCodesForCaptchaAndTOTP(t *testing.T) {
 	})
 	if withCaptcha.Code != http.StatusOK || !strings.Contains(withCaptcha.Body.String(), "token") {
 		t.Fatalf("valid captcha status=%d body=%s", withCaptcha.Code, withCaptcha.Body.String())
+	}
+	if !strings.Contains(withCaptcha.Header().Get("Set-Cookie"), "gorixpay_session=") {
+		t.Fatalf("session cookie missing: %q", withCaptcha.Header().Get("Set-Cookie"))
 	}
 
 	secretValue, _, err := fixture.service.SetupTOTP(context.Background(), testAdministratorID, testUsername)

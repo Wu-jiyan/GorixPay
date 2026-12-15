@@ -227,7 +227,7 @@ func TestCreateTestOrder(t *testing.T) {
 	if _, err := unwired.CreateTestOrder(ctx, "merchant-1", "alipay", 100); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unwired err=%v", err)
 	}
-	if _, err := unwired.CreatePayCodeOrder(ctx, 1001, 100, "alipay"); !errors.Is(err, ErrUnavailable) {
+	if _, err := unwired.CreatePayCodeOrder(ctx, 1001, 100, "alipay", "203.0.113.5"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unwired pay code order err=%v", err)
 	}
 }
@@ -235,17 +235,26 @@ func TestCreateTestOrder(t *testing.T) {
 func TestCreatePayCodeOrderUsesThePidMerchant(t *testing.T) {
 	service, db, starter := merchantToolsFixture(t, "merchanttools-paycode-order")
 	ctx := context.Background()
-	order, err := service.CreatePayCodeOrder(ctx, 2002, 300, "alipay")
+	order, err := service.CreatePayCodeOrder(ctx, 2002, 300, "alipay", "198.51.100.23")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if order.MerchantID != "merchant-2" || order.Amount != 300 || order.NotifyURL != "https://pay.example/pay/code/ack" {
 		t.Fatalf("order=%+v", order)
 	}
-	if _, err := service.CreatePayCodeOrder(ctx, 9999, 300, "alipay"); !errors.Is(err, ErrNotFound) {
+	// The order records the payer's real address; the handler used to hand over a
+	// constant "127.0.0.1", which made every confidential-client check useless.
+	var stored paymentmodel.Order
+	if err := db.First(&stored, "trade_no = ?", order.TradeNo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.ClientIP == nil || *stored.ClientIP != "198.51.100.23" {
+		t.Fatalf("order client_ip=%v, want the payer address", stored.ClientIP)
+	}
+	if _, err := service.CreatePayCodeOrder(ctx, 9999, 300, "alipay", "198.51.100.23"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown pid err=%v", err)
 	}
-	if _, err := service.CreatePayCodeOrder(ctx, 1001, 0, "alipay"); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := service.CreatePayCodeOrder(ctx, 1001, 0, "alipay", "198.51.100.23"); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("zero amount err=%v", err)
 	}
 	result, err := service.StartPayCodeOrder(ctx, order.TradeNo)

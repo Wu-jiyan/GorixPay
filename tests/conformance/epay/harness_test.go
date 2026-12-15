@@ -62,7 +62,7 @@ func newEnvironment(t *testing.T) *environment {
 	}
 	cfg := config.Config{
 		Environment: "test",
-		HTTP:        config.HTTPConfig{Address: ":0", PublicURL: "http://pay.example"},
+		HTTP:        config.HTTPConfig{Address: ":0", PublicURL: "http://127.0.0.1"},
 		Database:    config.DatabaseConfig{Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=shared"},
 		// The upstream fixture and the merchant receiver both live on loopback,
 		// which the outbound guard blocks by default; a conformance harness

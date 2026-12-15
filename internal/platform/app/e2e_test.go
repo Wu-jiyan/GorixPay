@@ -42,7 +42,7 @@ func newE2EApplicationNamed(t *testing.T, name string) (*e2eClient, *App) {
 	}
 	cfg := config.Config{
 		Environment: "test",
-		HTTP:        config.HTTPConfig{Address: ":0", PublicURL: "http://pay.example"},
+		HTTP:        config.HTTPConfig{Address: ":0", PublicURL: "http://127.0.0.1"},
 		Database:    config.DatabaseConfig{Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=shared"},
 		Security:    config.SecurityConfig{MasterKeyFile: keyPath},
 		Sandbox:     config.SandboxConfig{Enabled: true},

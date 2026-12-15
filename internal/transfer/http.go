@@ -72,7 +72,6 @@ type processRequest struct {
 	Action          string `json:"action"`
 	RejectionReason string `json:"rejection_reason"`
 	Reason          string `json:"reason"`
-	ProcessedBy     string `json:"processed_by"`
 }
 
 type adminCreateRequest struct {
@@ -238,10 +237,9 @@ func (handler *Handler) adminProcess(ctx *gin.Context) {
 		invalidTransferRequest(ctx)
 		return
 	}
-	processedBy := strings.TrimSpace(request.ProcessedBy)
-	if processedBy == "" {
-		processedBy = identityhttp.MustSession(ctx).PrincipalID
-	}
+	// 审核人只能来自会话：请求体里的 processed_by 以前会覆盖登录身份，
+	// 任何能调这个接口的人都能把审批记到别人头上（代付审核日志因此不能作证）。
+	processedBy := identityhttp.MustSession(ctx).PrincipalID
 	action := strings.ToLower(strings.TrimSpace(request.Action))
 	reason := strings.TrimSpace(request.RejectionReason)
 	if reason == "" {

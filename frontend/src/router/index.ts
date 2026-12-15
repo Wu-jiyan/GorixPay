@@ -177,7 +177,7 @@ function isLoginPath(path: string): boolean {
 function safeNext(value: unknown): string | null {
   const raw = Array.isArray(value) ? value[0] : value;
   if (typeof raw !== 'string' || !raw) return null;
-  if (!raw.startsWith('/') || raw.startsWith('//')) return null;
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return null;
   const [path] = raw.split('?');
   if (LOGIN_PATHS.has(path)) return null;
   return raw;

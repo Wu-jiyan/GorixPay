@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	ledgerservice "gorixpay/internal/ledger/service"
 
@@ -43,6 +44,7 @@ func Mount(group *gin.RouterGroup, sessions gin.HandlerFunc, service *Service) {
 	merchant.DELETE("/profit-sharing/receivers/:id", handler.merchantDeleteReceiver)
 	merchant.GET("/profit-sharing/orders", handler.merchantOrders)
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(service.db))
 	admin.GET("/profit-sharing/receivers", handler.adminReceivers)
 	admin.POST("/profit-sharing/receivers", handler.adminCreateReceiver)
 	admin.PATCH("/profit-sharing/receivers/:id", handler.adminUpdateReceiver)

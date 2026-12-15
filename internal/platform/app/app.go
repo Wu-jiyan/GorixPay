@@ -14,6 +14,7 @@ import (
 
 	adminhttp "gorixpay/internal/admin/httpapi"
 	"gorixpay/internal/announcement"
+	"gorixpay/internal/audit"
 	"gorixpay/internal/certification"
 	channelconfig "gorixpay/internal/channel/config"
 	channelrouter "gorixpay/internal/channel/router"
@@ -199,8 +200,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		identityhttp.WithCodeVerifier(notifyService, func(ctx context.Context) string {
 			return settingReader.TextOr(ctx, "register.verify_channel", "off")
 		}),
+		// 会话 token 不进响应体：浏览器一律走 HttpOnly cookie，body 里的 Bearer
+		// 等于给 XSS 和响应体记录方留了一条绕过 HttpOnly 的通道。非生产环境保留
+		// （e2e 与机器客户端依赖它），生产默认裁剪。
+		identityhttp.WithSessionTokensInBody(cfg.Environment != "production"),
 	)
-	security.Register(router.Group("/api/v1"), identityhttp.Authenticate(sessions), securityService)
+	security.Register(router.Group("/api/v1"), identityhttp.Authenticate(sessions, db), securityService)
 
 	redisClient, redisErr := redisx.Open(redisx.Config{
 		Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB, Prefix: cfg.Redis.Prefix,
@@ -232,13 +237,21 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		callbacks := paymentcallback.NewWithLedger(db, time.Now, ledgerWriter)
 
 		plugins := pluginpayment.NewRegistry()
-		if err := plugins.Register(epayplugin.New(nil)); err != nil {
+		// 渠道插件的所有出站请求（下单/退款/查询）走受控 client：拨号期按真实 IP
+		// 拦内网与云元数据地址。此前插件用裸 http.Client，netguard 只覆盖了商户
+		// 通知一条路。AllowPrivate 沿用商户回调的同一个开关：自建内网网关的部署
+		// 显式开启后不受影响。
+		upstreamClient := netguard.Client(netguard.Options{
+			Timeout:      pluginpayment.DefaultUpstreamTimeout,
+			AllowPrivate: cfg.Security.AllowPrivateNotifyHosts,
+		})
+		if err := plugins.Register(epayplugin.New(upstreamClient)); err != nil {
 			application.closeResources()
 			return nil, err
 		}
 		for _, plugin := range []pluginpayment.Plugin{
-			alipay.New(nil), wechatpayv3.New(nil), jeepay.New(nil), generic.New(nil), huifu.New(nil), usdt.New(nil),
-			qqpay.New(nil), unionpay.New(nil),
+			alipay.New(upstreamClient), wechatpayv3.New(upstreamClient), jeepay.New(upstreamClient), generic.New(upstreamClient), huifu.New(upstreamClient), usdt.New(upstreamClient),
+			qqpay.New(upstreamClient), unionpay.New(upstreamClient),
 		} {
 			if err := plugins.Register(plugin); err != nil {
 				application.closeResources()
@@ -247,13 +260,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		}
 		sandboxEnabled := cfg.Sandbox.Enabled && cfg.Environment != "production"
 		if sandboxEnabled && !netguard.IsLocalTarget(cfg.HTTP.PublicURL) {
-			// /api/v1/sandbox/orders/{trade_no}/complete has no authentication: it
-			// marks an order paid for anyone who can reach it. Loud warning only —
-			// staging and conformance runs legitimately use a fake public URL with
-			// the sandbox channel on.
-			logger.Warn("sandbox channel is enabled on a non-loopback public URL: anyone who can reach /api/v1/sandbox/orders/{trade_no}/complete can mark orders paid",
-				"public_url", cfg.HTTP.PublicURL,
-				"fix", "set GORIXPAY_ENVIRONMENT=production or GORIXPAY_SANDBOX_ENABLED=false")
+			// /api/v1/sandbox/orders/{trade_no}/complete 没有鉴权：能访问到它的人
+			// 就能把订单置为已支付并真实入账。非生产 + 非本机公开地址的组合直接
+			// 拒绝启动，而不是只打警告 —— 演示与联调请把部署收到内网，或关掉
+			// sandbox。
+			application.closeResources()
+			return nil, fmt.Errorf("sandbox channel requires a loopback public URL (got %s): set GORIXPAY_SANDBOX_ENABLED=false or expose the deployment on 127.0.0.1", cfg.HTTP.PublicURL)
 		}
 		if sandboxEnabled {
 			if err := plugins.Register(sandboxplugin.New()); err != nil {
@@ -263,21 +275,26 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		}
 		channels := channelrouter.New(db, plugins, nil)
 		channelOps := channelops.New(db, cipher, time.Now)
-		channelops.Mount(router.Group("/api/v1"), identityhttp.Authenticate(sessions), channelOps)
+		channelops.Mount(router.Group("/api/v1"), identityhttp.Authenticate(sessions, db), channelOps)
 		channels = channels.WithRollResolver(channelOps)
 		orchestrator := paymentorchestrator.NewConfigured(db, channels, time.Now, channelConfigs, cfg.HTTP.PublicURL)
-		deviceService := device.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions), device.Deps{Orders: orders, Starter: orchestrator})
-		groupshop.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions), ledgerWriter)
+		deviceService := device.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db), device.Deps{Orders: orders, Starter: orchestrator})
+		groupshop.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db), ledgerWriter)
 		callbacks = callbacks.WithHooks(fundingService, inviteService.Hook(), profitSharing.Hook(), deviceService.PaymentHook())
 		merchanttools.Register(router, merchanttools.Deps{
 			DB:        db,
-			Sessions:  identityhttp.Authenticate(sessions),
+			Sessions:  identityhttp.Authenticate(sessions, db),
 			PublicURL: cfg.HTTP.PublicURL,
 			Orders:    orders,
 			Starter:   orchestrator,
 			Channels:  channels,
 		})
-		oauthService := oauth.Register(router.Group("/api/v1"), db, sessions, cipher, cfg.HTTP.PublicURL)
+		// WithLoginChallenge 显式注入带 captcha/TOTP/锁定的登录防护（不传时 oauth
+		// 也会自建等价实例）；WithSessionTokensInBody 与上面的登录响应同一开关：
+		// 生产环境不在 body 里回传会话 token。
+		oauthService := oauth.Register(router.Group("/api/v1"), db, sessions, cipher, cfg.HTTP.PublicURL,
+			oauth.WithLoginChallenge(securityService),
+			oauth.WithSessionTokensInBody(cfg.Environment != "production"))
 		finance := financeservice.New(db, ledgerWriter, time.Now)
 		transferService := transfer.New(db, ledgerWriter, time.Now)
 		settleService := settlement.New(db, finance, transferService, merchantGroups.RateBp, time.Now)
@@ -287,7 +304,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		if notifyService != nil {
 			notifyPrefs = notifyPrefs.WithWeChat(notifyService.WeChatSender())
 		}
-		notifyprefs.RegisterMerchant(router.Group("/api/v1/merchant", identityhttp.Authenticate(sessions)), notifyPrefs)
+		notifyprefs.RegisterMerchant(router.Group("/api/v1/merchant", identityhttp.Authenticate(sessions, db)), notifyPrefs)
 		merchant := merchanthttp.Register(router.Group("/api/v1/merchant"), sessions, credentials)
 		merchantOrders := paymentquery.New(db)
 		merchanthttp.RegisterOrders(merchant, merchantOrders)
@@ -296,10 +313,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		merchanthttp.RegisterFinanceWithSettings(merchant, finance, settingReader)
 		merchanthttp.RegisterProfile(merchant, db)
 
-		adminGroup := router.Group("/api/v1/admin", identityhttp.Authenticate(sessions), identityhttp.RequireAdministrator())
+		adminGroup := router.Group("/api/v1/admin", identityhttp.Authenticate(sessions, db), identityhttp.RequireAdministrator())
+		// 审计提到总组上：放款审批、批量结算、自动打款、渠道插件管理这些资金类
+		// 操作原来只有 adminhttp 自己那组有审计，其余管理端点零痕迹。
+		adminGroup.Use(audit.Middleware(db))
+		// syskey 轮换：怀疑泄露时把平台级 V1 内部密钥换掉，签名格式不变、上游
+		// 兼容不受影响（密钥只在服务端，按请求用当前值验签）。
+		adminGroup.POST("/system-key/rotate", adminhttp.RotateSystemKey(db))
 		invitecode.RegisterAdmin(adminGroup, inviteCodes)
-		reporting.RegisterMerchantExports(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions))
-		adminhttp.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions), channelConfigs, ledgerquery.New(db), ledgerWriter, finance, outboxQuery, adminhttp.WithCipher(cipher), adminhttp.WithRefundReconciler(orchestrator), adminhttp.WithCompletionService(callbacks))
+		reporting.RegisterMerchantExports(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db))
+		adminhttp.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db), channelConfigs, ledgerquery.New(db), ledgerWriter, finance, outboxQuery, adminhttp.WithCipher(cipher), adminhttp.WithRefundReconciler(orchestrator), adminhttp.WithCompletionService(callbacks))
 		adminhttp.RegisterExtras(adminGroup, db)
 
 		epaypayment.Register(router, db, credentials, orders, cfg.HTTP.PublicURL, orchestrator)
@@ -321,11 +344,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		funding.RegisterAdmin(adminGroup, fundingService)
 		adminhttp.RegisterPlugins(adminGroup, db, channelConfigs, plugins)
 		paymentcallback.RegisterPlugins(router, db, channelConfigs, callbacks, plugins)
-		merchantgroup.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions))
-		complaint.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions))
-		settlement.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions), finance, transferService, merchantGroups.RateBp)
-		reporting.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions), merchantGroups.RateBp)
-		profitsharing.Mount(router.Group("/api/v1"), identityhttp.Authenticate(sessions), profitSharing)
+		merchantgroup.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db))
+		complaint.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db))
+		settlement.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db), finance, transferService, merchantGroups.RateBp)
+		reporting.Register(router.Group("/api/v1"), db, identityhttp.Authenticate(sessions, db), merchantGroups.RateBp)
+		profitsharing.Mount(router.Group("/api/v1"), identityhttp.Authenticate(sessions, db), profitSharing)
 
 		signer, signerErr := epayv2.LoadSigner(ctx, db, cipher)
 		if signerErr != nil {

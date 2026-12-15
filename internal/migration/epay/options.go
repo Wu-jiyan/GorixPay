@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -150,24 +151,37 @@ func (options Options) clock() time.Time {
 	return time.Now().UTC()
 }
 
+// dsnSecretPattern matches the `password=...` / `passwd=...` pairs that keyword
+// DSNs carry: the MySQL driver's own parameter list (`?password=...`), libpq
+// (`password=...`), the sqlite file: form and the semicolon separated ADO style.
+// The value stops at the next separator, so a secret that itself contains `=`
+// or a second `password=` inside a query value is masked exactly once.
+var dsnSecretPattern = regexp.MustCompile(`(?i)(password|passwd)\s*=\s*[^\s&;]+`)
+
 // redactDSN masks credentials so a report can be shared.
 func redactDSN(driver, dsn string) string {
 	trimmed := strings.TrimSpace(dsn)
-	normalized := normalizeDriver(driver)
-	if normalized == "mysql" {
-		// user:password@tcp(host:port)/db
-		at := strings.LastIndex(trimmed, "@")
-		colon := strings.Index(trimmed, ":")
-		if at > 0 && colon > 0 && colon < at {
-			return trimmed[:colon+1] + "***" + trimmed[at:]
-		}
+	if trimmed == "" {
 		return trimmed
 	}
-	if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
+	redacted := trimmed
+	// 先处理 driver 自带的写法：mysql 的 user:password@tcp(...)、URL 的
+	// scheme://user:password@host/...，再把 keyword 形式（password=xxx）抹掉。
+	// 三种写法可以叠在同一个 DSN 里（mysql 的 `...?password=xxx`），所以不能
+	// 像原来那样命中一种就提前返回。
+	if normalizeDriver(driver) == "mysql" {
+		// user:password@tcp(host:port)/db
+		at := strings.LastIndex(redacted, "@")
+		colon := strings.Index(redacted, ":")
+		if at > 0 && colon > 0 && colon < at {
+			redacted = redacted[:colon+1] + "***" + redacted[at:]
+		}
+	} else if parsed, err := url.Parse(redacted); err == nil && parsed.User != nil {
 		if _, hasPassword := parsed.User.Password(); hasPassword {
 			parsed.User = url.UserPassword(parsed.User.Username(), "***")
-			return parsed.String()
+			// url.UserPassword 会转义 `*`；报告里回填成可读的 ***。
+			redacted = strings.ReplaceAll(parsed.String(), "%2A%2A%2A", "***")
 		}
 	}
-	return trimmed
+	return dsnSecretPattern.ReplaceAllString(redacted, "password=***")
 }

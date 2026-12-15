@@ -37,8 +37,12 @@ func Text(raw string) string {
 	return trimmed
 }
 
-// secretSuffixes are the key endings that hold credentials.
-var secretSuffixes = []string{"_secret", "_password", "_token"}
+// secretSuffixes are the key endings that hold credentials. `_key` covers
+// API keys of every shape (`*_api_key`, `*_apikey`, `*_private_key`); the
+// platform V1 syskey (`epay.v1.system_key`) never passes through the settings
+// service — it is written straight into platform_settings — but any future
+// credential key routed through here must default to encrypted, not plaintext.
+var secretSuffixes = []string{"_secret", "_password", "_token", "_key"}
 
 // Secret reports whether a setting key holds a credential. Such a key is
 // encrypted before it is stored and never returned by the admin API.

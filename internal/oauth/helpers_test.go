@@ -12,6 +12,7 @@ import (
 	"gorixpay/internal/platform/config"
 	"gorixpay/internal/platform/database"
 	"gorixpay/internal/platform/secret"
+	"gorixpay/internal/security"
 
 	"gorm.io/gorm"
 )
@@ -46,6 +47,9 @@ func newFixture(t *testing.T, name string) *fixture {
 	if err := db.AutoMigrate(
 		&Binding{}, &QRLoginSession{}, &OAuthState{}, &systemSetting{},
 		&identitymodel.Merchant{}, &identitymodel.Administrator{}, &identitymodel.Session{},
+		// The bind endpoint runs a guarded password login, so the security tables
+		// it writes to must exist here as well.
+		&security.LoginAttempt{}, &security.AdminTOTP{}, &security.CaptchaChallenge{},
 	); err != nil {
 		t.Fatal(err)
 	}

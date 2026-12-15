@@ -518,12 +518,30 @@ func neutralizeCell(value string) string {
 	if value == "" {
 		return value
 	}
-	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	// A leading tab or carriage return is defused as well: the spreadsheet drops
+	// it and then parses the rest of the cell as a formula.
+	if strings.IndexByte(formulaTriggers, value[0]) >= 0 {
+		return "'" + value
+	}
+	// Blanks and the UTF-8 BOM in front of the trigger do not disarm it: Excel
+	// and WPS trim them before deciding whether the cell is a formula, so
+	// " =cmd" and a BOM-prefixed payload execute exactly like "=cmd". Look past
+	// both before judging the first character — the original value is prefixed,
+	// because stripping would change what the merchant exported.
+	probe := strings.TrimLeft(strings.TrimPrefix(value, "\uFEFF"), "\uFEFF \t\r\n\xEF\xBB\xBF")
+	if probe == "" {
+		return value
+	}
+	if strings.IndexByte(formulaTriggers, probe[0]) >= 0 {
 		return "'" + value
 	}
 	return value
 }
+
+// formulaTriggers are the first characters that make a spreadsheet treat a cell
+// as a formula. Tab and carriage return are included because both are dropped
+// before parsing, which leaves the payload behind them in the lead position.
+const formulaTriggers = "=+-@\t\r"
 
 func orderQuery(db *gorm.DB, filter orderFilter) *gorm.DB {
 	query := db.Model(&paymentmodel.Order{})

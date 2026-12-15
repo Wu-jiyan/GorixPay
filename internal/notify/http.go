@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	identitymodel "gorixpay/internal/identity/model"
 	"gorixpay/internal/identity/session"
@@ -96,6 +97,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions *session.Service, ci
 	merchant.POST("/password/change", handler.changePassword)
 
 	admin := group.Group("/admin", identityhttp.Authenticate(sessions), identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(db))
 	admin.GET("/notification-channels", handler.listChannels)
 	admin.POST("/notification-channels", handler.createChannel)
 	admin.PUT("/notification-channels/:id", handler.updateChannel)

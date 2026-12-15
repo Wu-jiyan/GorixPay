@@ -73,7 +73,7 @@ type CallbackVerifier interface {
 | `Extra` | 编排器附加信息，目前含 `site_url`；JSAPI 的 `openid` 也从这里读 |
 
 `Action.Type` 支持 `jump` / `qrcode` / `html` / `urlscheme` / `jsapi` / `app` / `scan` / `wxplugin` / `wxapp`。
-其中 `jump` 只接受 http(s) 绝对 URL；`qrcode` 允许任意带 scheme 的绝对 URI（微信 `weixin://wxpay/bizpayurl?pr=...` 就是这种）；`html`/`jsapi`/`app` 等把内容放在 `Data` 里。
+其中 `jump` 只接受 http(s) 绝对 URL；`qrcode`/`urlscheme` 只接受白名单 scheme 的绝对 URI（`http(s)`、`weixin`、`alipays`、`alipayqr`、`uppay`、`unionpay`、`wxpay`、`tenpay`、`mqqapi`，以及仅用于 `qrcode` 的 `data:image/...` 内联二维码——微信 `weixin://wxpay/bizpayurl?pr=...` 走的就是 `weixin` 这条）。白名单挡住 `javascript:` 一类的点击注入，见 `pluginpayment.SafeURLScheme`；`html`/`jsapi`/`app` 等把内容放在 `Data` 里。
 
 新增插件流程：
 

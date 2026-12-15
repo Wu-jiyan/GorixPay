@@ -3,6 +3,7 @@ package callback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -78,13 +79,40 @@ func TestCompleteRejectsClosedOrder(t *testing.T) {
 	}
 }
 
+// TestIsUniqueViolationOnlyFoldsConstraints pins the error classification behind
+// the record insert: only a lost race on a unique index means "conflict", so only
+// that shape may be reported to the upstream as a duplicate. Anything else (disk
+// full, connection lost) must stay an internal error the upstream retries.
+func TestIsUniqueViolationOnlyFoldsConstraints(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"nil":               {err: nil, want: false},
+		"gorm-duplicated":   {err: gorm.ErrDuplicatedKey, want: true},
+		"wrapped-gorm":      {err: fmt.Errorf("create callback: %w", gorm.ErrDuplicatedKey), want: true},
+		"sqlite-unique":     {err: errors.New("UNIQUE constraint failed: payment_callbacks.channel_trade_no"), want: true},
+		"mysql-duplicate":   {err: errors.New("Error 1062 (23000): Duplicate entry 'X' for key 'idx_channel_trade'"), want: true},
+		"postgres-unique":   {err: errors.New(`pq: duplicate key value violates unique constraint "idx_channel_trade"`), want: true},
+		"disk-full":         {err: errors.New("database or disk is full"), want: false},
+		"connection-lost":   {err: errors.New("driver: bad connection"), want: false},
+		"not-null-violated": {err: errors.New("NOT NULL constraint failed: payment_callbacks.digest"), want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := isUniqueViolation(testCase.err); got != testCase.want {
+				t.Fatalf("isUniqueViolation(%v) = %v, want %v", testCase.err, got, testCase.want)
+			}
+		})
+	}
+}
+
 func callbackDatabase(t *testing.T, name string) (*gorm.DB, paymentmodel.Order) {
 	t.Helper()
 	db, _, err := database.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=shared"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&identitymodel.Merchant{}, &paymentmodel.Order{}, &Record{}, &outbox.Message{}); err != nil {
+	if err := db.AutoMigrate(&identitymodel.Merchant{}, &paymentmodel.Order{}, &paymentmodel.Attempt{}, &Record{}, &outbox.Message{}); err != nil {
 		t.Fatal(err)
 	}
 	merchant := identitymodel.Merchant{ID: "merchant-1", DisplayName: "merchant", Status: identitymodel.StatusActive}
@@ -98,5 +126,32 @@ func callbackDatabase(t *testing.T, name string) (*gorm.DB, paymentmodel.Order) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The gateway sent this order to channel-1; a callback can only settle an
+	// order it actually routed to, so the fixture records that attempt.
+	callbackAttempt(t, db, order.ID, "channel-1")
 	return db, order
+}
+
+// callbackAttempt records (or moves) the single attempt that says "the order went
+// to this channel". Rewriting the row moves the order to another channel without
+// touching the order itself.
+func callbackAttempt(t *testing.T, db *gorm.DB, orderID, channelID string) {
+	t.Helper()
+	now := time.Now().UTC()
+	var existing paymentmodel.Attempt
+	err := db.First(&existing, "order_id = ?", orderID).Error
+	if err == nil {
+		if err := db.Model(&paymentmodel.Attempt{}).Where("id = ?", existing.ID).
+			Update("channel_id", channelID).Error; err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	attempt := paymentmodel.Attempt{
+		ID: "attempt-" + orderID, OrderID: orderID, ChannelID: &channelID, AttemptNo: 1,
+		Status: paymentmodel.AttemptSucceeded, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(&attempt).Error; err != nil {
+		t.Fatal(err)
+	}
 }

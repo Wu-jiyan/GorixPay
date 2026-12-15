@@ -4,6 +4,48 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.3] - 2026-12-15
+
+安全加固版：一次完整的安全审查（认证 / 支付回调 / 越权 / 注入 / 部署面 + 依赖扫描）落地的修复。**易支付协议兼容性不变**：对外报文、签名格式、错误码语义均未改动。
+
+### 认证与会话
+- **OAuth 绑定补全登录防护**：`/api/v1/auth/oauth/bind` 之前用不带 Challenge 的登录服务，绕过验证码、锁定与失败记录，等于一个无限口令爆破口。现在走与登录同一套 `Challenge`，并加按 bind_ticket+IP 的失败计数（15 分钟 10 次）。
+- **登录锁定计数键规范化**：原来按原始标识符字符串计数（同一账号用 email/手机号/uid 三种写法就拿到 3 倍尝试额度）。现在解析到商户主体后按 `merchant:<id>` 计数，另加同 IP 维度（15 分钟 50 次）；锁定期间不再追加失败记录（原来每请求续期，可把他人无限期锁死）。
+- **注册口令策略**：注册端点从 `min=4` 收到 8-72，并调用与改密相同的 `password.ValidatePolicy`。
+- **管理员 OAuth 登录禁用**：绑定过 OAuth 的管理员不再能绕过 TOTP 拿到 12 小时会话。
+- **会话重查商户状态**：`Authenticate` 对商户会话每次校验 `merchants.status`，禁用立即生效（原来只有一条管理接口会撤销）。
+- **生产环境登录响应不再回传会话 token**：与 HttpOnly cookie 并存的 body token 等于绕过 HttpOnly（非生产环境保留，e2e 与机器客户端不受影响）。
+- 登录 `next` 参数补齐 `/\host` 缺口。
+
+### 支付与资金
+- **支付页 XSS 两处**：`ActionQRCode`/`ActionURLScheme` 改为 scheme 白名单（`pluginpayment.SafeURLScheme`），`javascript:` 与 `data:text/html` 自源头拒绝；`data:image/` 只进二维码、不进 href。`urlscheme` 页改用 html/template 的 JS 上下文渲染，`</script>` 不再逃逸；存量恶意 payload 直接回收银台页面。
+- **退款先出账后扣款**：admin 立即退款在调用通道前预检商户可用余额（`finance.AvailableBalance`），不足时 409 且不发起通道退款。
+- **epay 回调渠道归属**：入账前要求订单存在指向该通道的 `payment_attempts` 记录（与插件回调同一道闸），杜绝同上游多通道串单。
+- **syskey 使用审计 + 轮换**：`act=order`(sign) 与 `act=refundapi` 每次使用、每次失败都打 Warn（trade_no / 金额 / 商户 / IP）；新增 `POST /api/v1/admin/system-key/rotate`。签名公式 `md5(trade_no.SYS_KEY.trade_no)` **不变**，轮换只替换密钥值，上游兼容不受影响。
+- **插件出站接入 netguard**：渠道下单/退款/查询的 HTTP client 改为受控客户端（拨号期按真实 IP 拦内网与云元数据地址）；自建内网网关的部署用既有 `AllowPrivateNotifyHosts` 开关显式放开。
+- **sandbox 补单 fail-fast**：非生产环境 + 非本机公开地址时拒绝启动（原来只打警告）；路由本身仍为匿名（演示语义）。
+- **`/pay/code` 配额 + 真实 IP**：按 (pid, IP) 20 次/小时，`ClientIP` 不再硬编码 `127.0.0.1`。
+- **公开测试支付默认关闭**，且不再回落到"最早注册的活跃商户"。
+- **代付 `processed_by` 只能来自会话**：删掉请求体字段，防审计栽赃。
+- 回调写库错误不再一律折叠成 409 渠道流水冲突。
+
+### 审计与运维
+- **管理端审计覆盖补齐**：抽出 `internal/audit` 共享中间件并挂到全部 11 个 `/admin` 组（原来只有 adminhttp 自己那组有审计）。放款审批、批量结算、自动打款、渠道插件管理、维护清理等资金类操作现在全部留痕。
+- **迁移 DSN 脱敏支持 keyword 形式**（`password=...`），补 11 个用例。
+- **`settings.Secret` 增加 `_key` 后缀**，今后凭据型设置默认走加密。
+- `scripts/create_admin.go` 删除内置 `admin123`：口令必须显式提供，且不再回显明文。
+- 访问日志补 `client_ip`（风控与溯源的第一手数据）。
+
+### 依赖与工具链
+- **15 个 govulncheck 漏洞清零**：Go 工具链升到 1.27.5（线上此前用 go1.26.0 构建），`golang.org/x/net` v0.64.0、`golang.org/x/text` v0.44.0、`quic-go` v0.59.1；Dockerfile builder 同步 1.27。
+- `go.mod` 的 `go` 指令 1.26.0 → 1.27.5，CI 与 Release 通过 `go-version-file` 自动跟随。
+
+### 兼容性说明
+- 易支付 V1/V2 报文、签名算法、参数白名单、错误文案均未改变；conformance 套件（含真实 PHP oracle）全绿。
+- `/api.php` 的 syskey 签名公式不变，轮换只改密钥值。
+- 生产环境登录 JSON 不再含 `token` 字段——浏览器端本来就不使用它，机器对接请走易支付 API（pid+key / RSA）。
+- 公开测试支付页默认关闭、`/pay/code` 增加配额，属行为变化，见上。
+
 ## [2.4.2] - 2026-12-10
 
 根治「日期敏感测试随日历过期」整类问题，并加 CI 拦截。

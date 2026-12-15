@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gorixpay/internal/audit"
 	identityhttp "gorixpay/internal/identity/httpapi"
 	identitymodel "gorixpay/internal/identity/model"
 	paymentmodel "gorixpay/internal/payment/model"
@@ -47,6 +48,7 @@ func Register(group *gin.RouterGroup, db *gorm.DB, sessions gin.HandlerFunc, fee
 	}
 	handler := &Handler{db: db, now: time.Now, fees: feeResolver}
 	admin := group.Group("/admin", sessions, identityhttp.RequireAdministrator())
+	admin.Use(audit.Middleware(db))
 	merchant := group.Group("/merchant", sessions, requireMerchant)
 
 	admin.GET("/export/orders.csv", handler.exportOrders)

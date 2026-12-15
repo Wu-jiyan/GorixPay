@@ -128,8 +128,16 @@ func TestCallbackBindFlowOverHTTP(t *testing.T) {
 	bound := perform(t, router, http.MethodPost, "/api/v1/auth/oauth/bind", "", map[string]string{
 		"bind_ticket": notBound.BindTicket, "identifier": testEmail, "password": testPassword,
 	})
-	if bound.Code != http.StatusOK || !strings.Contains(bound.Body.String(), "token") {
+	// The session cookie is the only carrier: the body must not repeat the token.
+	if bound.Code != http.StatusOK || !strings.Contains(bound.Body.String(), `"principal_type":"merchant"`) {
 		t.Fatalf("bind status=%d body=%s", bound.Code, bound.Body.String())
+	}
+	if strings.Contains(bound.Body.String(), `"token"`) {
+		t.Fatalf("bind body leaked a token: %s", bound.Body.String())
+	}
+	// Binding signs the merchant in, so the cookie has to be set here as well.
+	if !strings.Contains(bound.Header().Get("Set-Cookie"), "gorixpay_session=") {
+		t.Fatalf("bind set no session cookie: %q", bound.Header().Get("Set-Cookie"))
 	}
 	// After binding, a fresh authorize+callback signs the merchant straight in.
 	again := perform(t, router, http.MethodGet, "/api/v1/auth/oauth/wechat/authorize", "", nil)
@@ -138,9 +146,18 @@ func TestCallbackBindFlowOverHTTP(t *testing.T) {
 	if callbackAgain.Code != http.StatusOK {
 		t.Fatalf("bound callback status=%d body=%s", callbackAgain.Code, callbackAgain.Body.String())
 	}
-	var login LoginResult
-	if err := json.Unmarshal(callbackAgain.Body.Bytes(), &login); err != nil || login.Token == "" || login.PrincipalType != "merchant" {
-		t.Fatalf("login=%+v err=%v", login, err)
+	var loginBody map[string]any
+	if err := json.Unmarshal(callbackAgain.Body.Bytes(), &loginBody); err != nil {
+		t.Fatalf("callback body: %s err=%v", callbackAgain.Body.String(), err)
+	}
+	if principalType, _ := loginBody["principal_type"].(string); principalType != "merchant" {
+		t.Fatalf("callback body=%s", callbackAgain.Body.String())
+	}
+	if _, leaked := loginBody["token"]; leaked {
+		t.Fatalf("callback leaked a token: %s", callbackAgain.Body.String())
+	}
+	if !strings.Contains(callbackAgain.Header().Get("Set-Cookie"), "gorixpay_session=") {
+		t.Fatalf("callback set no session cookie: %q", callbackAgain.Header().Get("Set-Cookie"))
 	}
 	replayed := perform(t, router, http.MethodGet, "/api/v1/auth/oauth/wechat/callback?code=code-3&state="+state, "", nil)
 	if replayed.Code != http.StatusBadRequest || !strings.Contains(replayed.Body.String(), "invalid_state") {
@@ -176,6 +193,41 @@ func TestMerchantBindingsEndpoints(t *testing.T) {
 	}
 }
 
+// TestSessionTokensInBodySwitch pins the environment switch: the default keeps the
+// token in the cookie only, and the explicit switch puts it back in the body for
+// non-production clients that authenticate with a bearer token.
+func TestSessionTokensInBodySwitch(t *testing.T) {
+	fixture := newFixture(t, "oauth-http-token-switch")
+	exposed := New(fixture.db, fixture.sessions, fixture.cipher, "https://pay.example",
+		WithSessionTokensInBody(true)).WithProviders(fixture.provider)
+	exposed.now = fixture.clock.now
+	router := gin.New()
+	register(router.Group("/api/v1"), exposed, fixture.sessions)
+
+	binding := Binding{
+		ID: "binding-1", PrincipalType: "merchant", PrincipalID: testMerchantID,
+		Provider: "wechat", OpenID: fixture.provider.identity.OpenID,
+		CreatedAt: fixture.clock.value, UpdatedAt: fixture.clock.value,
+	}
+	if err := fixture.db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	authorize := perform(t, router, http.MethodGet, "/api/v1/auth/oauth/wechat/authorize", "", nil)
+	callback := perform(t, router, http.MethodGet,
+		"/api/v1/auth/oauth/wechat/callback?code=code-1&state="+stateFromRedirect(t, authorize.Header().Get("Location")), "", nil)
+	if callback.Code != http.StatusOK {
+		t.Fatalf("callback status=%d body=%s", callback.Code, callback.Body.String())
+	}
+	var login LoginResult
+	if err := json.Unmarshal(callback.Body.Bytes(), &login); err != nil || login.Token == "" {
+		t.Fatalf("exposed callback must carry the token: %+v err=%v", login, err)
+	}
+	// The cookie is still set in both modes.
+	if !strings.Contains(callback.Header().Get("Set-Cookie"), "gorixpay_session=") {
+		t.Fatalf("callback set no session cookie: %q", callback.Header().Get("Set-Cookie"))
+	}
+}
+
 func TestQRLoginOverHTTP(t *testing.T) {
 	fixture := newFixture(t, "oauth-http-qr")
 	router := newHTTPRouter(t, fixture)
@@ -207,8 +259,16 @@ func TestQRLoginOverHTTP(t *testing.T) {
 		t.Fatalf("confirm status=%d body=%s", confirm.Code, confirm.Body.String())
 	}
 	confirmed := perform(t, router, http.MethodGet, "/api/v1/auth/qr/poll?ticket="+ticket.Ticket, "", nil)
-	if confirmed.Code != http.StatusOK || !strings.Contains(confirmed.Body.String(), `"status":"confirmed"`) || !strings.Contains(confirmed.Body.String(), `"token"`) {
+	// The confirmed poll hands the browser its session through the cookie only;
+	// the body reports the state without the token.
+	if confirmed.Code != http.StatusOK || !strings.Contains(confirmed.Body.String(), `"status":"confirmed"`) {
 		t.Fatalf("confirmed poll status=%d body=%s", confirmed.Code, confirmed.Body.String())
+	}
+	if strings.Contains(confirmed.Body.String(), `"token"`) {
+		t.Fatalf("qr poll leaked a token: %s", confirmed.Body.String())
+	}
+	if !strings.Contains(confirmed.Header().Get("Set-Cookie"), "gorixpay_session=") {
+		t.Fatalf("confirmed poll set no session cookie: %q", confirmed.Header().Get("Set-Cookie"))
 	}
 }
 

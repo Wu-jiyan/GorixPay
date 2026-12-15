@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +45,13 @@ const (
 	// attempts for one identifier inside fifteen minutes lock it out.
 	loginLockoutWindow = 15 * time.Minute
 	maxLoginFailures   = 10
+	// maxClientIPFailures bounds one source address across every account it
+	// touches, so spraying many identifiers from a single host still stops even
+	// when no account reaches its own threshold.
+	maxClientIPFailures = 50
+	// merchantSubjectPrefix marks a counter that is keyed by the resolved
+	// merchant instead of the identifier the attacker typed.
+	merchantSubjectPrefix = "merchant:"
 )
 
 type AdminTOTP struct {
@@ -347,32 +356,46 @@ func (service *Service) consumeTOTPStep(ctx context.Context, record AdminTOTP, p
 }
 
 // LoginAllowed satisfies identityauth.LoginGuard: it refuses a login for an
-// identifier that already failed too many times inside the lockout window. The
-// check runs before the password hash, so a brute force run cannot turn Argon2id
-// into a memory amplifier. An audit read failure never blocks a login.
-func (service *Service) LoginAllowed(ctx context.Context, principalType, identifier string) error {
+// identifier that already failed too many times inside the lockout window, and
+// refuses any login from a source address that failed too often across all
+// accounts. The check runs before the password hash, so a brute force run cannot
+// turn Argon2id into a memory amplifier. An audit read failure is reported and
+// still allows the attempt: a broken audit table must not lock everyone out.
+func (service *Service) LoginAllowed(ctx context.Context, principalType, identifier, clientIP string) error {
 	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return nil
-	}
+	clientIP = strings.TrimSpace(clientIP)
 	since := service.now().UTC().Add(-loginLockoutWindow)
-	query := service.db.WithContext(ctx).Model(&LoginAttempt{}).
-		Where("identifier = ? AND success = ? AND created_at > ?", identifier, false, since)
-	if principal := strings.TrimSpace(principalType); principal != "" {
-		query = query.Where("principal_type = ?", principal)
+
+	if identifier != "" {
+		query := service.db.WithContext(ctx).Model(&LoginAttempt{}).
+			Where("identifier = ? AND success = ? AND created_at > ?",
+				service.subjectKey(ctx, principalType, identifier), false, since)
+		if principal := strings.TrimSpace(principalType); principal != "" {
+			query = query.Where("principal_type = ?", principal)
+		}
+		var failures int64
+		if err := query.Count(&failures).Error; err != nil {
+			slog.Warn("login lockout count failed, attempt allowed", "identifier", maskIdentifier(identifier), "error", err)
+		} else if failures >= maxLoginFailures {
+			return ErrLockedOut
+		}
 	}
-	var failures int64
-	if err := query.Count(&failures).Error; err != nil {
-		return nil
-	}
-	if failures >= maxLoginFailures {
-		return ErrLockedOut
+
+	if clientIP != "" {
+		var failures int64
+		if err := service.db.WithContext(ctx).Model(&LoginAttempt{}).
+			Where("client_ip = ? AND success = ? AND created_at > ?", clientIP, false, since).
+			Count(&failures).Error; err != nil {
+			slog.Warn("login lockout client ip count failed, attempt allowed", "client_ip", clientIP, "error", err)
+		} else if failures >= maxClientIPFailures {
+			return ErrLockedOut
+		}
 	}
 	return nil
 }
 
 // RecordLoginAttempt satisfies identityauth.Challenge. Audit writes must never
-// block a login, so a failure here is dropped.
+// block a login, so a failure here is dropped and logged.
 func (service *Service) RecordLoginAttempt(ctx context.Context, principalType, identifier, clientIP string, success bool) {
 	principalType = strings.TrimSpace(principalType)
 	if principalType == "" {
@@ -382,12 +405,77 @@ func (service *Service) RecordLoginAttempt(ctx context.Context, principalType, i
 	attempt := LoginAttempt{
 		ID:            uuid.NewString(),
 		PrincipalType: principalType,
-		Identifier:    strings.TrimSpace(identifier),
+		Identifier:    service.subjectKey(ctx, principalType, identifier),
 		ClientIP:      optionalString(clientIP),
 		Success:       success,
 		CreatedAt:     now,
 	}
-	_ = service.db.WithContext(ctx).Create(&attempt).Error
+	if err := service.db.WithContext(ctx).Create(&attempt).Error; err != nil {
+		slog.Warn("login attempt not recorded", "identifier", maskIdentifier(identifier), "error", err)
+	}
+}
+
+// subjectKey normalises an identifier into the key failures are counted under.
+// One merchant answers to an email, a phone number and a legacy uid, so
+// switching between those spellings must not reset the counter; anything that
+// does not resolve to a merchant falls back to the typed value in lower case.
+func (service *Service) subjectKey(ctx context.Context, principalType, identifier string) string {
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(principalType), string(identitymodel.PrincipalMerchant)) {
+		if merchantID, ok := service.merchantIDByIdentifier(ctx, identifier); ok {
+			return merchantSubjectPrefix + merchantID
+		}
+	}
+	return strings.ToLower(identifier)
+}
+
+// merchantIDByIdentifier resolves an identifier exactly like a merchant login
+// does (email, phone, legacy uid), so the counter follows the account rather
+// than the spelling.
+func (service *Service) merchantIDByIdentifier(ctx context.Context, identifier string) (string, bool) {
+	// The OR groups are built on fresh handles: chaining two Where calls would
+	// AND them together and only match the first identifier form.
+	query := service.db.WithContext(ctx).Model(&identitymodel.Merchant{}).
+		Where("email = ? OR phone = ?", identifier, identifier)
+	if uid, err := strconv.ParseInt(identifier, 10, 64); err == nil {
+		query = service.db.WithContext(ctx).Model(&identitymodel.Merchant{}).
+			Where("legacy_uid = ? OR email = ? OR phone = ?", uid, identifier, identifier)
+	}
+	var merchant identitymodel.Merchant
+	if err := query.Select("id").First(&merchant).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Warn("merchant lookup for the login lockout failed", "identifier", maskIdentifier(identifier), "error", err)
+		}
+		return "", false
+	}
+	if merchant.ID == "" {
+		return "", false
+	}
+	return merchant.ID, true
+}
+
+// maskIdentifier keeps a log line useful without copying a whole email address
+// or phone number into it.
+func maskIdentifier(identifier string) string {
+	trimmed := strings.TrimSpace(identifier)
+	if trimmed == "" {
+		return ""
+	}
+	if at := strings.LastIndex(trimmed, "@"); at > 0 {
+		return maskHead(trimmed[:at]) + trimmed[at:]
+	}
+	return maskHead(trimmed)
+}
+
+func maskHead(value string) string {
+	runes := []rune(value)
+	if len(runes) <= 2 {
+		return strings.Repeat("*", len(runes))
+	}
+	return string(runes[:2]) + strings.Repeat("*", len(runes)-2)
 }
 
 func (service *Service) ListLoginAttempts(ctx context.Context, filter LoginAttemptFilter, page Page) ([]LoginAttempt, int64, error) {

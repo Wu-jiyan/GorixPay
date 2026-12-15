@@ -1,10 +1,11 @@
 // Package seed creates the first administrator account.
 //
-// The repository used to ship only scripts/create_admin.go, which hardcodes
-// ./gorixpay.db and admin/admin123 and links the CGO SQLite driver. That is
-// useless on a server running a statically built binary against MySQL, so a
-// deployment could not create its own operator account. This is the version that
-// takes the same database configuration the server does.
+// The repository used to ship only scripts/create_admin.go, which linked the CGO
+// SQLite driver and targeted ./gorixpay.db. That is useless on a server running
+// a statically built binary against MySQL, so a deployment could not create its
+// own operator account. This is the version that takes the same database
+// configuration the server does. scripts/create_admin.go 现在也走这里的口径：
+// 口令必须由 --password 或 ADMIN_PASSWORD 显式提供，不再有内置默认值。
 package seed
 
 import (
