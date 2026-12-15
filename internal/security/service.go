@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -381,7 +382,10 @@ func (service *Service) LoginAllowed(ctx context.Context, principalType, identif
 		}
 	}
 
-	if clientIP != "" {
+	// 只对「能标识来源」的地址做 IP 维度判定：如果所有请求都来自反代（ClientIP
+	// 退化成 127.0.0.1），这个维度会变成全站共享计数——一次集中爆破就能锁死所有
+	// 人登录。账户维度（上面那段）与验证码仍然是主防线。
+	if clientIP != "" && !isProxyAddress(clientIP) {
 		var failures int64
 		if err := service.db.WithContext(ctx).Model(&LoginAttempt{}).
 			Where("client_ip = ? AND success = ? AND created_at > ?", clientIP, false, since).
@@ -392,6 +396,20 @@ func (service *Service) LoginAllowed(ctx context.Context, principalType, identif
 		}
 	}
 	return nil
+}
+
+// isProxyAddress reports whether the address is a loopback/unspecified value that
+// identifies the reverse proxy rather than the caller.
+func isProxyAddress(address string) bool {
+	trimmed := strings.TrimSpace(address)
+	if trimmed == "" {
+		return true
+	}
+	parsed := net.ParseIP(trimmed)
+	if parsed == nil {
+		return false
+	}
+	return parsed.IsLoopback() || parsed.IsUnspecified()
 }
 
 // RecordLoginAttempt satisfies identityauth.Challenge. Audit writes must never

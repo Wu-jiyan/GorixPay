@@ -140,7 +140,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if cfg.Environment == "development" || cfg.Environment == "test" {
 		mode = gin.TestMode
 	}
-	router := httpserver.NewRouter(logger, mode)
+	trustedProxies := cfg.HTTP.TrustedProxies
+	if len(trustedProxies) == 0 {
+		// 监听地址只绑 loopback（生产由 nginx 反代），所以信任本机代理是安全的：
+		// 能连到这个进程的请求本来就来自 nginx 或本机进程，XFF 由它们写入。
+		// 不这样做，所有用户的 ClientIP 都是 127.0.0.1，登录锁定与限流会退化成
+		// 「全站共享一个计数」。
+		trustedProxies = []string{"127.0.0.1", "::1"}
+	}
+	router := httpserver.NewRouter(logger, mode, trustedProxies)
 	// Cookie authenticated console API: refuse state changes announced by another
 	// origin (SameSite=Lax is the first line, this is the second).
 	router.Use(httpserver.OriginGuard(cfg.HTTP.PublicURL))

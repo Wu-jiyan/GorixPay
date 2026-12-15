@@ -13,7 +13,7 @@ import (
 
 func TestRouterProvidesRequestIDSecurityHeadersAndJSONNotFound(t *testing.T) {
 	var logs strings.Builder
-	router := NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), gin.TestMode)
+	router := NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), gin.TestMode, nil)
 	request := httptest.NewRequest(http.MethodGet, "/missing", nil)
 	request.Header.Set("Authorization", "secret-token")
 	request.Header.Set("Cookie", "session=secret")
@@ -31,7 +31,7 @@ func TestRouterProvidesRequestIDSecurityHeadersAndJSONNotFound(t *testing.T) {
 }
 
 func TestRouterRecoversAsJSON(t *testing.T) {
-	router := NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), gin.TestMode)
+	router := NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), gin.TestMode, nil)
 	router.GET("/panic", func(*gin.Context) { panic("failure") })
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/panic", nil))

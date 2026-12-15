@@ -4,6 +4,16 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.4] - 2026-12-15
+
+v2.4.3 上线后发现并修正的一处交互缺陷：按 IP 的防护在反代后面会退化成全站共享计数。
+
+- **`http.trusted_proxies` 配置此前未接线**：`NewRouter` 硬编码 `SetTrustedProxies(nil)`，配置项与 `GORIXPAY_TRUSTED_PROXIES` 都读不到。现在读取该配置，缺省信任 loopback（`127.0.0.1`/`::1`）——监听地址本身只绑 loopback，能连到进程的请求本来就来自 nginx 或本机进程。
+- **代理地址不再参与按 IP 的计数**：登录锁定的 IP 维度与 `/pay/code` 每小时配额在 `ClientIP` 为 loopback/unspecified/空时自动跳过。否则当 nginx 未转发 `X-Forwarded-For`（本机 vhost 即如此）时，所有用户共用一个计数：50 次失败会锁死全站登录，20 次建单会打满全站收款码配额。账户维度锁定与验证码不受影响。
+- 补测试：`TestTrustedProxyForwardsTheRealClientIP`（XFF 被采纳）、`TestUntrustedProxyHeaderIsIgnored`（未配置信任时不可伪造）、`TestProxyAddressDoesNotSpendTheGlobalLoginBudget`、`TestProxyAddressSkipsThePayCodeQuota`。
+
+**运维提示**：日志里的 `client_ip` 与 IP 维度防护要拿到真实地址，需要在 nginx 站点配置加 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`（本次未改动服务器配置）。
+
 ## [2.4.3] - 2026-12-15
 
 安全加固版：一次完整的安全审查（认证 / 支付回调 / 越权 / 注入 / 部署面 + 依赖扫描）落地的修复。**易支付协议兼容性不变**：对外报文、签名格式、错误码语义均未改动。

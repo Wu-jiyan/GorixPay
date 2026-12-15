@@ -56,8 +56,16 @@ func newPayCodeLimiter(limit int, window time.Duration, now func() time.Time) *p
 // allow records one attempt and reports whether it fits in the window. Refused
 // attempts are not recorded, so a client that keeps hammering the page does not
 // extend its own lockout; it just stays at the limit until the window slides.
+//
+// A proxy address identifies the reverse proxy, not the payer: keying the quota
+// on it would give one merchant's whole traffic a single 20/hour budget, which
+// is an outage, not a brake. When the caller cannot be told apart we do not
+// pretend to limit (the durable public test page keeps its own database quota).
 func (limiter *payCodeLimiter) allow(pid int64, clientIP string) bool {
 	if limiter == nil || limiter.limit <= 0 {
+		return true
+	}
+	if isProxyAddress(clientIP) {
 		return true
 	}
 	key := payCodeKey{pid: pid, ip: clientIP}
