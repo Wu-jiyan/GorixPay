@@ -159,7 +159,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (paym
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return paymentmodel.Order{}, false, err
 	}
-	tradeNo, err := generateTradeNo(service.now().UTC())
+	tradeNo, err := service.generateTradeNo(ctx, service.now().UTC())
 	if err != nil {
 		return paymentmodel.Order{}, false, err
 	}
@@ -270,12 +270,36 @@ func compareCommand(order paymentmodel.Order, command CreateCommand) error {
 	return nil
 }
 
-func generateTradeNo(now time.Time) (string, error) {
-	random, err := rand.Int(rand.Reader, big.NewInt(100000))
+// settingTradeNoFormat selects the trade number shape. Both shapes keep the
+// 14-digit timestamp prefix: the huifu plugin derives YYYYMMDD from trade_no[:8]
+// (orgDate/reqDate) and operators reconcile by date, so dropping the prefix
+// would be a behavioural change, not just a cosmetic one.
+//
+//	legacy (default): timestamp + 5 random digits  → 10^5 candidates per second
+//	strong:           timestamp + 13 random digits → 10^13 candidates per second
+const settingTradeNoFormat = "payment.trade_no_format"
+
+// tradeNoShape returns the random-digit bound and width for the configured
+// format. An unknown value falls back to legacy so a typo cannot silently widen
+// or narrow the number space.
+func (service *Service) tradeNoShape(ctx context.Context) (int64, int) {
+	format := ""
+	if service.settings != nil {
+		format = service.settings.TextOr(ctx, settingTradeNoFormat, "legacy")
+	}
+	if strings.EqualFold(strings.TrimSpace(format), "strong") {
+		return 10_000_000_000_000, 13
+	}
+	return 100000, 5
+}
+
+func (service *Service) generateTradeNo(ctx context.Context, now time.Time) (string, error) {
+	bound, width := service.tradeNoShape(ctx)
+	random, err := rand.Int(rand.Reader, big.NewInt(bound))
 	if err != nil {
 		return "", err
 	}
-	return now.Format("20060102150405") + fmt.Sprintf("%05d", random.Int64()), nil
+	return now.Format("20060102150405") + fmt.Sprintf("%0*d", width, random.Int64()), nil
 }
 
 func optional(value string) *string {

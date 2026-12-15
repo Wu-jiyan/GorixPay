@@ -39,6 +39,7 @@
 | `payment.max_amount_cents` | int ≥1 | 10000000 | 单笔最大金额（分） | `payment/service` |
 | `payment.domain_whitelist_required` | bool | false | 开则 `notify_url` 域名必须已报备（上游 `pay_domain_forbid`） | `domainauth` |
 | `payment.domain_self_service` | bool | true | 商户能否自助报备域名；关掉后 `/merchant/domains` 回 `domain_self_service_disabled`（上游 `pay_domain_open`） | `domainauth` |
+| `payment.trade_no_format` | `legacy` / `strong` | `legacy` | 订单号形态。`legacy` = 14 位时间 + 5 位随机（19 位，单秒 10⁵ 种）；`strong` = 14 位时间 + 13 位随机（27 位，单秒 10¹³ 种）。**两种都保留 YYYYMMDDHHMMSS 前缀**：汇付按 `trade_no[:8]` 取交易日期、退款按此对账，改前缀会破坏兼容。非 `strong` 的任何值（含拼错）都按 `legacy` 处理 | `payment/service` |
 | `payment.merchant_refund_enabled` | bool | true | 商户能否发起退款；关掉后 `/merchant/refunds` 回 `refund_disabled`，运营仍可退 | `merchant/httpapi` |
 
 ## 支付测试（官网 `/test`）
