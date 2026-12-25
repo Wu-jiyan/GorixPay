@@ -15,16 +15,16 @@
 
 | code | 名称 | 能力 | 上游 | 回调验签 | 典型场景 |
 | --- | --- | --- | --- | --- | --- |
-| `epay` | Epay | payment | 任意易支付上游 `/mapi.php` | 专用路由 `/callback/epay/:channel_id`（不走通用回调） | 接其它易支付站点做上游 |
-| `sandbox` | 沙箱支付 | payment | 无（本地） | 无（由沙箱完成接口驱动） | 联调、演示、端到端测试 |
-| `alipay` | 支付宝当面付 | payment | `alipay.trade.precreate` | ✅ 支付宝公钥 RSA2 | 扫码收款（PC/收银台二维码） |
-| `wechatpayv3` | 微信支付 V3 | payment | Native / JSAPI / H5 | ✅ 平台证书 + AES-256-GCM | 微信扫码、公众号内支付、H5 |
-| `jeepay` | Jeepay 聚合支付 | payment | `/api/pay/unifiedOrder` | ✅ MD5 | 聚合通道（支付宝/微信/银联等） |
+| `epay` | Epay | payment, refund | 任意易支付上游 `/mapi.php` | 专用路由 `/callback/epay/:channel_id`（不走通用回调） | 接其它易支付站点做上游 |
+| `sandbox` | 沙箱支付 | payment, refund | 无（本地） | 无（由沙箱完成接口驱动） | 联调、演示、端到端测试 |
+| `alipay` | 支付宝当面付 | payment, refund | `alipay.trade.precreate` | ✅ 支付宝公钥 RSA2 | 扫码收款（PC/收银台二维码） |
+| `wechatpayv3` | 微信支付 V3 | payment, refund | Native / JSAPI / H5 | ✅ 平台证书 + AES-256-GCM | 微信扫码、公众号内支付、H5 |
+| `jeepay` | Jeepay 聚合支付 | payment, refund | `/api/pay/unifiedOrder` | ✅ MD5 | 聚合通道（支付宝/微信/银联等） |
 | `generic` | 通用 HTTP 上游 | payment | 可配置 URL + 参数模板 | ✅ 可选 MD5（也可关闭） | 长尾自建上游、私有协议 |
 | `usdt` | USDT (Epusdt) | payment | `/api/v1/pay/create` | ✅ MD5 | 加密货币收款 |
-| `qqpay` | QQ 钱包 | payment | 统一下单（XML）+ `code_url` | ✅ XML + MD5 | QQ 扫码收款 |
-| `unionpay` | 银联全渠道 | payment | 全渠道 5.1.0 前台交易（自动提交表单） | ✅ 表单 + SHA256withRSA | 银联卡（借记卡/信用卡）收款 |
-| `huifu` | 汇付斗拱 | payment | `/v3/trade/payment/jspay` | ✅ `resp_data` + 汇付公钥 SHA256withRSA | 支付宝/微信扫码与 JSAPI（斗拱直连或渠道商） |
+| `qqpay` | QQ 钱包 | payment, refund | 统一下单（XML）+ `code_url` | ✅ XML + MD5 | QQ 扫码收款 |
+| `unionpay` | 银联全渠道 | payment, refund | 全渠道 5.1.0 前台交易（自动提交表单） | ✅ 表单 + SHA256withRSA | 银联卡（借记卡/信用卡）收款 |
+| `huifu` | 汇付斗拱 | payment, refund | `/v3/trade/payment/jspay` | ✅ `resp_data` + 汇付公钥 SHA256withRSA | 支付宝/微信扫码与 JSAPI（斗拱直连或渠道商）；支持直连/托管退款及部分退款 |
 
 插件 code 由注册表强校验：小写、满足 `^[a-z][a-z0-9_-]{1,63}$`、能力列表非空、不可重复注册。`epay`/`sandbox` 是历史插件，不实现 `Configurable`（无配置表单）也不实现 `CallbackVerifier`（`epay` 用专用回调处理器）。
 
@@ -379,6 +379,7 @@ epay 上游示例（老字段写法，前端当前形态）：
 - 响应：`{data, sign}`，用汇付公钥按同样规则验签；`resp_code == "00000100"` 为成功，其它码取 `resp_desc`。
 - 支付方式映射：`alipay` → `A_NATIVE`（扫码，返回 `qr_code`）/ `A_JSAPI`（`buyer_id`）；`wxpay` → `T_NATIVE` / `T_JSAPI`（`sub_appid`+`sub_openid`）；`bank` → `U_NATIVE` / `U_JSAPI`。
 - 回调：`application/x-www-form-urlencoded`，字段 `resp_data`（JSON 串）+ `sign`，用**汇付公钥对 `resp_data` 原始字节**验签；`trans_stat == "S"` 为支付成功，`req_seq_id` 必须等于平台 `trade_no`，`hf_seq_id` 作通道流水，`out_trans_id` 作银行流水。应答体必须是 `RECV_ORD_ID_<trade_no>`（斗拱只认这个，否则持续重推）。
+- 退款：直连模式走 `/v3/trade/payment/scanpay/refund`，托管模式走 `/v2/trade/hosting/payment/htRefund`。请求字段对照上游 `huifu_plugin.php`：`req_date` 取发起退款当天 `Ymd`，`req_seq_id` 取平台退款号，`org_req_seq_id` 取原平台交易号，`org_req_date` 取原交易号前八位，`huifu_id` 使用子商户号（未配置时回落到 `sys_id`）。**`ord_amt` 是本次退款金额**（上游 `$order['refundmoney']`），支持部分退款：`0 < 退款金额 ≤ 原订单金额`；平台账务再按剩余可退金额限制多次部分退款累计不超过原订单金额。插件在发请求前拒绝非正数金额以及超过原订单金额的单次退款。
 - 私钥/公钥既接受纯 base64（Epay 的存法，无 PEM 头），也接受整段 PEM；纯 base64 会自动按 64 字符换行补头。
 
 ```json
@@ -539,10 +540,10 @@ POST /api/v1/payment/callback/:plugin/:channel_id
 - **generic**：请求只支持表单与 GET 查询串（模板参数化），**不支持 JSON 请求体模板**；回调支持表单与扁平 JSON。
 - **usdt**：回调签名按 `md5(trade_id+order_id+amount+key)`，并兼容创建风格的 `md5(order_id+amount+key)`；若实际 Epusdt 部署用了别的拼接顺序，只需改 `usdt.notifySign` 一处。
 - **qqpay**：只实现 `NATIVE`（扫码），请求与回调都是 XML、不做 JSON 兼容；`time_expire` 固定为 15 分钟；响应里只有 `prepay_id` 而没有 `code_url` 时不会降级成别的动作，直接报错。
-- **unionpay**：只覆盖前台交易（`frontTransReq`，`txnType=01` 消费）+ 回调验签，**没有交易查询、没有自动对账、没有退款**，失败/超时单需要到银联商户后台人工核对；`frontUrl` 必须可访问，否则银联前台回跳会报错；签名串**末尾带 `&`**，若对接方自研网关不按银联 SDK 规则拼串会验签失败。
-- **huifu**：只实现「下单 + 回调」；**没有查询、关单、退款**，未支付单靠斗拱侧自动过期（实测关单接口对 `jspay` 单会返回 `交易不存在`，属上游语义，接关单前需要先确认）。回调应答必须是 `RECV_ORD_ID_<trade_no>`（P/F 状态也要原样回），否则斗拱会持续重推。`sys_id`/`product_id` 对应 Epay 插件里的 `汇付系统号`/`汇付产品号`；渠道商模式记得填 `huifu_id`（子商户号）。
+- **unionpay**：覆盖前台交易（`frontTransReq`，`txnType=01` 消费）+ 回调验签 + 退款（`backTransReq`，`txnType=04`）；**没有交易查询、关单与自动对账**，退款只按同步应答 `respCode` 判定，失败/超时单需要到银联商户后台人工核对；`frontUrl` 必须可访问，否则银联前台回跳会报错；签名串**末尾带 `&`**，若对接方自研网关不按银联 SDK 规则拼串会验签失败。
+- **huifu**：已实现「下单 + 回调 + 退款」，退款支持部分退款（见 §4.10）；**没有查询、关单**，未支付单靠斗拱侧自动过期（实测关单接口对 `jspay` 单会返回 `交易不存在`，属上游语义，接关单前需要先确认）。回调应答必须是 `RECV_ORD_ID_<trade_no>`（P/F 状态也要原样回），否则斗拱会持续重推。`sys_id`/`product_id` 对应 Epay 插件里的 `汇付系统号`/`汇付产品号`；渠道商模式记得填 `huifu_id`（子商户号）。
 - **通用回调**：验签通过但非支付事件（`Paid=false`）返回 `200 success` 但不入账；退款类通知目前只做确认，不驱动退款状态机。
-- **插件能力**：本批插件只声明 `payment` 能力，查询/关单/退款/代付能力尚未落到插件层，相关操作仍走平台自有流程。
+- **插件能力**：退款能力 `CapabilityRefund` 已实现于 `epay`、`sandbox`、`alipay`、`wechatpayv3`、`jeepay`、`qqpay`、`unionpay`、`huifu`；查询/关单/代付能力尚未落到插件层，相关操作仍走平台自有流程或未实现。`adapay` 不在当前 10 个插件清单内，没有对应实现。
 - **渠道测试接口**：失败一律 `200 + ok:false`，不区分“配置错误”与“上游拒绝”，接运维告警时需解析 `error` 文本。
 
 ---

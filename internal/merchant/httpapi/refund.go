@@ -54,7 +54,7 @@ func (handler *FinanceHandler) refundAllowed(ctx *gin.Context) bool {
 func (handler *FinanceHandler) refunds(ctx *gin.Context) {
 	page, size := financePagination(ctx)
 	merchantID := identityhttp.MustSession(ctx).PrincipalID
-	items, total, err := handler.finance.Refunds(ctx.Request.Context(), financeservice.Filter{MerchantID: merchantID, Status: financemodel.Status(strings.TrimSpace(ctx.Query("status"))), Keyword: strings.TrimSpace(ctx.Query("keyword"))}, financeservice.Page{Number: page, Size: size})
+	items, total, err := handler.finance.Refunds(ctx.Request.Context(), financeservice.Filter{MerchantID: merchantID, Status: financemodel.Status(strings.TrimSpace(ctx.Query("status"))), Keyword: strings.TrimSpace(ctx.Query("keyword")), PaymentOrderID: strings.TrimSpace(ctx.Query("payment_order_id"))}, financeservice.Page{Number: page, Size: size})
 	if err != nil {
 		financeInternalError(ctx)
 		return

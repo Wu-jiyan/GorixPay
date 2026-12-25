@@ -51,9 +51,10 @@ type ProcessRequest struct {
 }
 
 type Filter struct {
-	MerchantID string
-	Status     financemodel.Status
-	Keyword    string
+	MerchantID     string
+	Status         financemodel.Status
+	Keyword        string
+	PaymentOrderID string
 }
 
 type Page struct {
@@ -354,6 +355,9 @@ func (service *Service) Settlements(ctx context.Context, filter Filter, page Pag
 func (service *Service) refundQuery(query *gorm.DB, filter Filter) *gorm.DB {
 	if filter.MerchantID != "" {
 		query = query.Where("merchant_id = ?", filter.MerchantID)
+	}
+	if orderID := strings.TrimSpace(filter.PaymentOrderID); orderID != "" {
+		query = query.Where("payment_order_id = ?", orderID)
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)

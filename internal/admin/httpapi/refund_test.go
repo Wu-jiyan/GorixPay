@@ -228,6 +228,102 @@ func TestRefundExecutesWhenTheBalanceCoversIt(t *testing.T) {
 	}
 }
 
+// TestPartialRefundsExecuteUpToTheCumulativeLimit covers partial refunds through
+// the same order-refund endpoint operators use. Each request sends only its own
+// amount to the channel and debits only that amount, the order stays refundable
+// for the rest, and once the slices add up to the order total no further refund
+// is accepted. The over-limit call must stop before touching the channel.
+func TestPartialRefundsExecuteUpToTheCumulativeLimit(t *testing.T) {
+	router, db, reconciler := refundRouter(t, "admin-refund-partial-cumulative")
+	order := paidRefundOrder(t, db, "merchant-partial", 1000)
+	creditMerchant(t, db, "merchant-partial", 5000)
+	creditPlatform(t, db, 100000)
+
+	for _, step := range []struct {
+		name       string
+		amount     string
+		wantStatus int
+		wantAmount int64
+	}{
+		{name: "first slice", amount: "300", wantStatus: http.StatusOK, wantAmount: 300},
+		{name: "second slice", amount: "500", wantStatus: http.StatusOK, wantAmount: 500},
+		// The merchant still has enough available balance for this one, so it is
+		// the finance layer's remaining-refundable check that has to refuse it.
+		{name: "past remaining", amount: "201", wantStatus: http.StatusConflict},
+		{name: "last slice", amount: "200", wantStatus: http.StatusOK, wantAmount: 200},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			response := performRefund(t, router, order.ID, `{"execute":true,"amount":`+step.amount+`}`)
+			if response.Code != step.wantStatus {
+				t.Fatalf("status=%d want %d body=%s", response.Code, step.wantStatus, response.Body.String())
+			}
+			if step.wantStatus != http.StatusOK {
+				var body struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Code != "finance_conflict" || !strings.Contains(body.Message, "refund amount exceeds payment amount") {
+					t.Fatalf("body=%+v", body)
+				}
+				return
+			}
+			var body struct {
+				Channel string              `json:"channel"`
+				Refund  financemodel.Refund `json:"refund"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Channel != "refunded" || body.Refund.Status != financemodel.StatusApproved || body.Refund.Amount != step.wantAmount {
+				t.Fatalf("body=%+v", body)
+			}
+		})
+	}
+
+	if len(reconciler.calls) != 3 {
+		t.Fatalf("channel refund calls=%+v, want only the three accepted slices", reconciler.calls)
+	}
+	for index, want := range []int64{300, 500, 200} {
+		if reconciler.calls[index].Amount != want {
+			t.Errorf("call %d amount=%d want %d", index, reconciler.calls[index].Amount, want)
+		}
+	}
+	var balance ledgermodel.Balance
+	if err := db.First(&balance, "account_id = ?", "account-merchant-partial").Error; err != nil {
+		t.Fatal(err)
+	}
+	if balance.Available != 4000 {
+		t.Fatalf("available balance=%d, want 5000-300-500-200=4000", balance.Available)
+	}
+	var refunds []financemodel.Refund
+	if err := db.Where("payment_order_id = ?", order.ID).Find(&refunds).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(refunds) != 3 {
+		t.Fatalf("stored refunds=%d, want 3 (the refused slice must not file one)", len(refunds))
+	}
+	var total int64
+	for _, refund := range refunds {
+		if refund.Status != financemodel.StatusApproved {
+			t.Errorf("refund %s status=%s want approved", refund.RefundNo, refund.Status)
+		}
+		total += refund.Amount
+	}
+	if total != order.Amount {
+		t.Fatalf("refunded total=%d want %d", total, order.Amount)
+	}
+	var refreshed paymentmodel.Order
+	if err := db.First(&refreshed, "id = ?", order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != paymentmodel.StatusPaid {
+		t.Fatalf("order status=%s, part-refunded orders must stay readable as paid", refreshed.Status)
+	}
+}
+
 // TestRefundWithoutExecuteNeverTouchesTheChannel keeps the filing flow separate:
 // a refund filed for approval must not be blocked by the balance check, because
 // nothing moves until somebody approves it.

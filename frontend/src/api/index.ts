@@ -135,7 +135,7 @@ export const merchantApi = {
     const { data } = await http.post<{ requeued: number }>(`/merchant/orders/${encodeURIComponent(id)}/notify`);
     return data;
   },
-  async refunds(query: PageQuery = {}) {
+  async refunds(query: PageQuery & { payment_order_id?: string } = {}) {
     const { data } = await http.get<Paginated<Refund>>('/merchant/refunds', { params: clean(query) });
     return data;
   },
@@ -454,7 +454,7 @@ export const adminApi = {
   async setChannelStatus(id: string, status: string) {
     await http.patch(`/admin/channels/${id}/status`, { status });
   },
-  async refunds(query: PageQuery & { merchant_id?: string } = {}) {
+  async refunds(query: PageQuery & { merchant_id?: string; payment_order_id?: string } = {}) {
     const { data } = await http.get<Paginated<Refund>>('/admin/refunds', { params: clean(query) });
     return data;
   },

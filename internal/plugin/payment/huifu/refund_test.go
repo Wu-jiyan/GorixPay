@@ -3,6 +3,7 @@ package huifu
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestRefundUsesHostingEndpointForHostedChannels(t *testing.T) {
 	plugin := New(gateway.Client())
 	plugin.now = fixedNow
 	result, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
-		TradeNo: "202611152200000001", RefundNo: "AR20261121123456", Amount: 1, Currency: "CNY",
+		TradeNo: "202611152200000001", RefundNo: "AR20261121123456", Amount: 1, OrgAmount: 1, Currency: "CNY",
 		Description: "管理员退款",
 		Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{
 			"project_id": "PROJECTID2026051265060546",
@@ -40,6 +41,12 @@ func TestRefundUsesHostingEndpointForHostedChannels(t *testing.T) {
 	}
 	if result.ChannelRefundNo != "HF20261121001" {
 		t.Fatalf("channel refund no=%q", result.ChannelRefundNo)
+	}
+	if result.Amount != 1 {
+		t.Fatalf("refund amount=%d want 1", result.Amount)
+	}
+	if recorded.path != hostingRefundPath {
+		t.Fatalf("path=%q want %q", recorded.path, hostingRefundPath)
 	}
 	for key, want := range map[string]string{
 		"req_seq_id": "AR20261121123456",
@@ -74,7 +81,7 @@ func TestRefundUsesDirectEndpointForNativeChannels(t *testing.T) {
 	plugin := New(gateway.Client())
 	plugin.now = fixedNow
 	result, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
-		TradeNo: "202611152200000002", RefundNo: "AR20261121123457", Amount: 1, Currency: "CNY",
+		TradeNo: "202611152200000002", RefundNo: "AR20261121123457", Amount: 1, OrgAmount: 1, Currency: "CNY",
 		Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{"mode": "native"}),
 	})
 	if err != nil {
@@ -83,12 +90,104 @@ func TestRefundUsesDirectEndpointForNativeChannels(t *testing.T) {
 	if result.ChannelRefundNo != "HF20261121002" {
 		t.Fatalf("channel refund no=%q", result.ChannelRefundNo)
 	}
+	if recorded.path != directRefundPath {
+		t.Fatalf("path=%q want %q", recorded.path, directRefundPath)
+	}
 	if got := fieldString(t, recorded.data, "req_seq_id"); got != "AR20261121123457" {
 		t.Errorf("req_seq_id=%q", got)
 	}
 	// org_req_date 是原交易号的前八位（我们自己生成的 20060102150405 前缀）。
 	if got := fieldString(t, recorded.data, "org_req_date"); got != "20261115" {
 		t.Errorf("org_req_date=%q want %q", got, "20261115")
+	}
+}
+
+// TestRefundSendsRequestedPartialAmount covers the amount semantics of both
+// Huifu refund routes. Upstream passes $order['refundmoney'] (only the money
+// returned by this request, possibly less than the original payment) as ord_amt.
+// A partial refund must therefore put the requested slice in ord_amt, never the
+// full original amount, and report that same slice back to the finance layer.
+func TestRefundSendsRequestedPartialAmount(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path      string
+		overrides map[string]string
+	}{
+		{name: "hosting", path: hostingRefundPath, overrides: map[string]string{"project_id": "PROJECTID2026051265060546"}},
+		{name: "direct", path: directRefundPath, overrides: map[string]string{"mode": "native"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merchant, platform := newKeyMaterial(t), newKeyMaterial(t)
+			gateway, recorded := newGateway(t, &merchant.private.PublicKey, platform.private, func(map[string]json.RawMessage) map[string]any {
+				return map[string]any{"resp_code": "00000000", "resp_desc": "成功", "hf_seq_id": "HF20261225003", "ord_amt": "25.00"}
+			})
+			defer gateway.Close()
+
+			plugin := New(gateway.Client())
+			plugin.now = fixedNow
+			result, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
+				TradeNo: "202611152200000003", RefundNo: "AR20261225123001",
+				Amount: 2500, OrgAmount: 10000, Currency: "CNY",
+				Configuration: createConfig(merchant, platform, gateway.URL, tc.overrides),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recorded.calls != 1 || recorded.path != tc.path {
+				t.Fatalf("calls=%d path=%q want 1/%q", recorded.calls, recorded.path, tc.path)
+			}
+			if got := fieldString(t, recorded.data, "ord_amt"); got != "25.00" {
+				t.Errorf("ord_amt=%q want the requested partial amount 25.00 (order was 100.00)", got)
+			}
+			if result.Amount != 2500 {
+				t.Errorf("result amount=%d want 2500", result.Amount)
+			}
+			if result.ChannelRefundNo != "HF20261225003" {
+				t.Errorf("channel refund no=%q", result.ChannelRefundNo)
+			}
+		})
+	}
+}
+
+// TestRefundRejectsAmountsOutsideTheOrderRange pins the 0 < x <= original
+// amount rule. Invalid requests must be refused locally, before the gateway is
+// called, so no refund attempt with a zero, negative or oversized amount can
+// leave the process.
+func TestRefundRejectsAmountsOutsideTheOrderRange(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		amount   int64
+		org      int64
+		contains string
+	}{
+		{name: "zero", amount: 0, org: 10000, contains: "refund number and amount"},
+		{name: "negative", amount: -1, org: 10000, contains: "refund number and amount"},
+		{name: "over-original", amount: 10001, org: 10000, contains: "exceeds original paid amount"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merchant, platform := newKeyMaterial(t), newKeyMaterial(t)
+			gateway, recorded := newGateway(t, &merchant.private.PublicKey, platform.private, func(map[string]json.RawMessage) map[string]any {
+				return map[string]any{"resp_code": "00000000", "resp_desc": "成功"}
+			})
+			defer gateway.Close()
+
+			plugin := New(gateway.Client())
+			plugin.now = fixedNow
+			_, err := plugin.Refund(context.Background(), pluginpayment.RefundRequest{
+				TradeNo: "202611152200000004", RefundNo: "AR20261225123002",
+				Amount: tc.amount, OrgAmount: tc.org, Currency: "CNY",
+				Configuration: createConfig(merchant, platform, gateway.URL, map[string]string{"mode": "native"}),
+			})
+			if err == nil {
+				t.Fatal("expected a local refusal")
+			}
+			if !strings.Contains(err.Error(), tc.contains) {
+				t.Fatalf("error=%q want it to contain %q", err, tc.contains)
+			}
+			if recorded.calls != 0 {
+				t.Fatalf("gateway calls=%d want 0 for an invalid refund", recorded.calls)
+			}
+		})
 	}
 }
 

@@ -170,7 +170,7 @@ $env:EPAY_UPSTREAM_DIR = "E:\epay-upstream\Epay"
 | `wechatpayv3` | Native / JSAPI / H5 | 只有 mock 联调 |
 | `qqpay` | QQ 钱包 | 只有 mock 联调 |
 | `unionpay` | 银联全渠道 5.1.0 | 只有 mock 联调 |
-| `huifu` | 汇付斗拱 v3 `jspay` + 回调 | 真实商户号下过单，验签通过 |
+| `huifu` | 汇付斗拱 v3 `jspay` + 回调 + 退款 | 真实商户号下过单，验签通过；退款含部分退款，目前为 httptest 假上游单测 |
 | `jeepay` | Jeepay 聚合 | 只有 mock 联调 |
 | `usdt` | Epusdt 风格 | 只有 mock 联调 |
 | `generic` | 通用 HTTP 上游，配置驱动 | 视上游而定 |
@@ -405,7 +405,7 @@ go run ./cmd/migrate-epay `
 下面这些是真跑不动的部分，接了就会踩：
 
 - 只有汇付斗拱走过真实网关。2026-11-13 用真实商户号下了 0.01 元订单，拿到 `qr.alipay.com` 的付款码，响应验签通过。其余八个渠道只有单测和 `httptest` 假上游，没有真商户号跑过，接之前先用 `scripts/plugin-sandbox-check.ps1` 拿真凭据打一遍。
-- `huifu` 只做创建订单与回调。斗拱对 `jspay` 订单的关单接口在实测里回「交易不存在」，退款要另走接口，所以查单、关单、退款三个能力没实现。
+- `huifu` 已实现创建订单、回调与退款：直连走 `/v3/trade/payment/scanpay/refund`，托管走 `/v2/trade/hosting/payment/htRefund`。退款支持部分退款（`0 < 退款金额 ≤ 原订单金额`，多次部分退款累计不超过原订单金额），`ord_amt` 填本次退款金额而不是原订单总额。**查单、关单仍未实现**：斗拱对 `jspay` 订单的关单接口在实测里回「交易不存在」，未支付单靠斗拱侧自动过期。仓库内退款只有 httptest 假上游单测（含部分退款与超额拒绝），真实网关退款需另行验证。
 - 上游 `plugins/` 下 63 个渠道插件是渠道商务关系，不是协议，长尾渠道用 `generic` 配置化接入。
 - 管理后台是 Vue SPA，和上游那 55 个 `admin/*.php` 模板完全不像。只有 HTTP 协议面对齐，页面交互是重画的：代付审核有列表、通过、驳回，渠道进件没有做。
 - **运营面没有代码层面的缺口了**，协议面也是全覆盖。四批补齐之后只剩两类：一类要渠道商务开通（支付宝与微信投诉自动拉取、渠道侧分账与直清、红包领取，钱到不了收款人只有冻结与审核），一类按设计不适用并写了理由（点金计划、企微客服、11 套模板、IP 库与 OCR、伪静态、`gettoken`）。公众号模板消息已实现，需要认证服务号与模板 ID，条件不满足时通知回退邮件与短信。逐项对照见 [`docs/epay-coverage.md`](docs/epay-coverage.md)，51 条判定里 47 条已实现、4 条不适用。

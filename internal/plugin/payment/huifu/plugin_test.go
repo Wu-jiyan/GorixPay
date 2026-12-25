@@ -21,6 +21,8 @@ type recordedRequest struct {
 	sysID     string
 	productID string
 	data      map[string]json.RawMessage
+	path      string
+	calls     int
 }
 
 // newGateway stands in for api.huifu.com: it verifies the merchant signature on
@@ -43,6 +45,8 @@ func newGateway(t *testing.T, merchant *rsa.PublicKey, platform *rsa.PrivateKey,
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
+		recorded.path = request.URL.Path
+		recorded.calls++
 		recorded.sysID = envelope.SysID
 		recorded.productID = envelope.ProductID
 		recorded.data = envelope.Data

@@ -762,7 +762,7 @@ func normalizeChannelStatus(status channelrouter.Status) channelrouter.Status {
 
 func (handler *Handler) refunds(ctx *gin.Context) {
 	page, size := pagination(ctx)
-	items, total, err := handler.finance.Refunds(ctx.Request.Context(), financeservice.Filter{MerchantID: ctx.Query("merchant_id"), Status: financemodel.Status(ctx.Query("status")), Keyword: ctx.Query("keyword")}, financeservice.Page{Number: page, Size: size})
+	items, total, err := handler.finance.Refunds(ctx.Request.Context(), financeservice.Filter{MerchantID: ctx.Query("merchant_id"), Status: financemodel.Status(ctx.Query("status")), Keyword: ctx.Query("keyword"), PaymentOrderID: ctx.Query("payment_order_id")}, financeservice.Page{Number: page, Size: size})
 	if err != nil {
 		internalError(ctx)
 		return

@@ -229,10 +229,11 @@ async function toggleFreeze(row: Order, freeze: boolean) {
   }
 }
 
-// 退款：默认整单全额，金额按元填写，提交时换回分。
+// 退款：支持部分退款，默认填入剩余可退金额；金额按元填写，提交时换回分。
 const showRefund = ref(false);
 const refundTarget = ref<Order | null>(null);
 const refundAmount = ref<number | null>(null);
+const refundRemaining = ref(0);
 const refundReason = ref('');
 const refundExecute = ref(true);
 const refunding = ref(false);
@@ -241,11 +242,29 @@ function refundable(row: Order): boolean {
   return row.status === 'paid';
 }
 
-function openRefund(row: Order) {
+async function openRefund(row: Order) {
   refundTarget.value = row;
+  refundRemaining.value = row.amount;
   refundAmount.value = row.amount / 100;
   refundReason.value = '';
   refundExecute.value = true;
+  try {
+    // 同一订单可能已经部分退过：把未驳回的退款加总，只允许退剩余部分。
+    const res = await adminApi.refunds({ page: 1, page_size: 100, payment_order_id: row.id });
+    if (refundTarget.value?.id !== row.id) return;
+    const refunded = res.items
+      .filter((item) => item.payment_order_id === row.id && item.status !== 'rejected')
+      .reduce((sum, item) => sum + item.amount, 0);
+    const remaining = Math.max(0, row.amount - refunded);
+    refundRemaining.value = remaining;
+    refundAmount.value = remaining / 100;
+    if (remaining <= 0) {
+      message.warning('该订单已全额退款，剩余可退金额为 0');
+      return;
+    }
+  } catch {
+    // 拉取退款记录失败时退化为按订单金额默认，最终以服务端校验为准
+  }
   showRefund.value = true;
 }
 
@@ -257,10 +276,15 @@ async function submitRefund() {
     message.error('退款金额需大于 0');
     return;
   }
+  const cents = Math.round(yuan * 100);
+  if (cents > refundRemaining.value) {
+    message.error(`退款金额不能超过剩余可退 ${formatMoney(refundRemaining.value)}`);
+    return;
+  }
   refunding.value = true;
   try {
     const result = await adminApi.refundOrder(target.id, {
-      amount: Math.round(yuan * 100),
+      amount: cents,
       reason: refundReason.value.trim() || undefined,
       execute: refundExecute.value,
     });
@@ -362,7 +386,7 @@ const columns = computed<DataTableColumns<Order>>(() => [
         refundable(row)
           ? h(
               NButton,
-              { size: 'small', text: true, type: 'warning', onClick: () => openRefund(row) },
+              { size: 'small', text: true, type: 'warning', onClick: () => void openRefund(row) },
               () => '退款',
             )
           : null,
@@ -706,14 +730,22 @@ onMounted(load);
         <n-form-item label="订单金额">
           <n-text>{{ refundTarget ? formatMoney(refundTarget.amount) : '-' }}</n-text>
         </n-form-item>
+        <n-form-item label="剩余可退金额">
+          <n-text class="amount">{{ formatMoney(refundRemaining) }}</n-text>
+        </n-form-item>
         <n-form-item label="退款金额（元）">
-          <n-input-number
-            v-model:value="refundAmount"
-            :min="0.01"
-            :max="refundTarget ? refundTarget.amount / 100 : undefined"
-            :precision="2"
-            style="width: 100%"
-          />
+          <n-space vertical :size="4" style="width: 100%">
+            <n-input-number
+              v-model:value="refundAmount"
+              :min="0.01"
+              :max="refundRemaining / 100"
+              :precision="2"
+              style="width: 100%"
+            />
+            <n-text depth="3" class="gp-hint">
+              支持部分退款：退款金额需大于 0 且不超过剩余可退金额，多次退款累计不超过订单金额。
+            </n-text>
+          </n-space>
         </n-form-item>
         <n-form-item label="退款原因">
           <n-input v-model:value="refundReason" type="textarea" :rows="2" placeholder="选填，会记录在退款单上" />

@@ -14,6 +14,13 @@ import (
 // endpoints and the right one depends on how the payment was taken, exactly like
 // upstream's huifu_plugin.php: refund() for the direct product, refund_combine()
 // for 托管, and Plugin::refund() picks between them by $order['combine'].
+//
+// Amount is the money returned by this refund request, not the original order
+// total: a partial refund is any 0 < Amount <= OrgAmount. Upstream passes
+// $order['refundmoney'] as ord_amt in both refund functions, so partial refunds
+// use the same field as full ones. The finance layer enforces the cumulative
+// limit; the check here refuses a single request above the original paid amount
+// before anything is sent to Huifu.
 func (plugin *Plugin) Refund(ctx context.Context, request pluginpayment.RefundRequest) (pluginpayment.RefundResult, error) {
 	client, err := newClient(request.Configuration, plugin.client)
 	if err != nil {
@@ -22,11 +29,17 @@ func (plugin *Plugin) Refund(ctx context.Context, request pluginpayment.RefundRe
 	if strings.TrimSpace(request.RefundNo) == "" || request.Amount <= 0 {
 		return pluginpayment.RefundResult{}, fmt.Errorf("%w: refund number and amount", pluginpayment.ErrInvalidConfiguration)
 	}
+	if request.OrgAmount > 0 && request.Amount > request.OrgAmount {
+		return pluginpayment.RefundResult{}, fmt.Errorf("huifu refund amount %s exceeds original paid amount %s",
+			pluginpayment.FormatAmount(request.Amount), pluginpayment.FormatAmount(request.OrgAmount))
+	}
 	huifuID := pluginpayment.ConfigValue(request.Configuration, "huifu_id", client.sysID)
 
 	// req_date and req_seq_id identify this refund request. Upstream sends
 	// req_date = date("Ymd") and req_seq_id = $order['refund_no'] — the request
 	// date is the day the refund is issued, never a prefix of the refund number.
+	// ord_amt is this refund's amount (upstream uses $order['refundmoney']), so a
+	// partial refund sends only the requested part, not the original order total.
 	data := map[string]json.RawMessage{
 		"req_date":   rawValue(plugin.reqDate()),
 		"req_seq_id": rawValue(request.RefundNo),

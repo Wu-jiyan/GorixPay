@@ -112,7 +112,7 @@ async function openRefund(row: Order) {
   refundRemaining.value = row.amount;
   refundForm.amountYuan = Number(centsToYuan(row.amount));
   try {
-    const res = await merchantApi.refunds({ page: 1, page_size: 100 });
+    const res = await merchantApi.refunds({ page: 1, page_size: 100, payment_order_id: row.id });
     const refunded = res.items
       .filter((item) => item.payment_order_id === row.id && item.status !== 'rejected')
       .reduce((sum, item) => sum + item.amount, 0);
