@@ -472,3 +472,126 @@ func TestPayCreateSerializesStructuredPayInfoAsJSONString(t *testing.T) {
 		t.Fatalf("decoded pay_info = %v", params)
 	}
 }
+
+func (env *testEnv) postRaw(path, contentType string, body []byte) *httptest.ResponseRecorder {
+	env.t.Helper()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	request.Header.Set("Content-Type", contentType)
+	env.router.ServeHTTP(response, request)
+	return response
+}
+
+func (env *testEnv) postJSON(path string, payload map[string]any) *httptest.ResponseRecorder {
+	env.t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		env.t.Fatal(err)
+	}
+	return env.postRaw(path, "application/json; charset=utf-8", body)
+}
+
+// signedJSONPayload signs a flat V2 parameter set exactly like a form request,
+// then returns it as a JSON object with the named fields encoded as JSON
+// numbers. The numbers keep the same literal digits as the signed strings, so
+// the canonical signature must still verify after decoding.
+func signedJSONPayload(t *testing.T, env *testEnv, fields map[string]string, numeric ...string) map[string]any {
+	t.Helper()
+	values := map[string]string{
+		"pid": "1001", "timestamp": strconv.FormatInt(env.now.Unix(), 10), "sign_type": "RSA",
+	}
+	for name, value := range fields {
+		values[name] = value
+	}
+	signature, err := SignValuesRSA(values, env.privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["sign"] = signature
+	payload := make(map[string]any, len(values))
+	for name, value := range values {
+		payload[name] = value
+	}
+	for _, name := range numeric {
+		if text, ok := payload[name].(string); ok {
+			payload[name] = json.Number(text)
+		}
+	}
+	return payload
+}
+
+// TestPayQueryAcceptsJSONRequests covers the JSON request extension: the same
+// signed parameters can arrive as an application/json flat object, with numbers
+// keeping their literal digits for the canonical signature.
+func TestPayQueryAcceptsJSONRequests(t *testing.T) {
+	env := newTestEnv(t, "v2-json-query", nil)
+	order := env.createOrder("ORDER-JSON-QUERY", 1234, paymentmodel.StatusPaid)
+	payload := signedJSONPayload(t, env, map[string]string{"trade_no": order.TradeNo}, "pid", "timestamp")
+	response := env.postJSON("/api/pay/query", payload)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", response.Code, response.Body.String())
+	}
+	decoded := verifySignedResponse(t, response.Body.Bytes(), env.platformPEM)
+	if decoded["code"] != float64(0) {
+		t.Fatalf("code: %v body=%s", decoded["code"], response.Body.String())
+	}
+	if decoded["trade_no"] != order.TradeNo || decoded["money"] != "12.34" || decoded["status"] != float64(1) {
+		t.Fatalf("payload: %v", decoded)
+	}
+}
+
+// TestPayCreateAcceptsJSONRequest runs a state-changing V2 method with a JSON
+// body, including numeric pid/timestamp/money fields, and verifies the signed
+// response.
+func TestPayCreateAcceptsJSONRequest(t *testing.T) {
+	env := newTestEnv(t, "v2-json-create", nil)
+	payload := signedJSONPayload(t, env, map[string]string{
+		"out_trade_no": "ORDER-JSON-CREATE", "notify_url": "https://merchant.example/notify",
+		"name": "json order", "money": "1.25", "type": "alipay", "method": "jump", "clientip": "127.0.0.1",
+	}, "pid", "timestamp", "money")
+	response := env.postJSON("/api/pay/create", payload)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", response.Code, response.Body.String())
+	}
+	decoded := verifySignedResponse(t, response.Body.Bytes(), env.platformPEM)
+	if decoded["code"] != float64(0) {
+		t.Fatalf("code: %v body=%s", decoded["code"], response.Body.String())
+	}
+	tradeNo, _ := decoded["trade_no"].(string)
+	if decoded["pay_type"] != "jump" || decoded["pay_info"] != "https://pay.example/pay/submit/"+tradeNo+"/" {
+		t.Fatalf("payload: %v", decoded)
+	}
+	var count int64
+	if err := env.db.Model(&paymentmodel.Order{}).Where("out_trade_no = ? AND amount = ?", "ORDER-JSON-CREATE", 125).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("orders matching JSON create = %d, want 1", count)
+	}
+}
+
+// TestMalformedJSONRequestIsRejectedUnsigned pins the failure shape for a JSON
+// body that cannot become a flat string map: -4 and the upstream unsigned
+// {code,msg} envelope.
+func TestMalformedJSONRequestIsRejectedUnsigned(t *testing.T) {
+	env := newTestEnv(t, "v2-json-malformed", nil)
+	for _, tc := range []struct{ name, body string }{
+		{name: "truncated", body: `{"pid":1001`},
+		{name: "top-level-array", body: `[1,2,3]`},
+		{name: "nested-object", body: `{"pid":1001,"extra":{"x":1}}`},
+		{name: "trailing-value", body: `{"pid":1001} {"pid":1001}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := env.postRaw("/api/pay/query", "application/json", []byte(tc.body))
+			decoded := env.decode(response)
+			if decoded["code"] != float64(-4) {
+				t.Fatalf("payload: %v", decoded)
+			}
+			for _, key := range []string{"timestamp", "sign_type", "sign"} {
+				if _, exists := decoded[key]; exists {
+					t.Fatalf("malformed JSON error unexpectedly signed: %v", decoded)
+				}
+			}
+		})
+	}
+}

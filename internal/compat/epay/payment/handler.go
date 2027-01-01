@@ -88,7 +88,9 @@ func Register(router *gin.Engine, db *gorm.DB, credentials *credential.Service, 
 // paths to the V2 protocol dispatcher and keeps the legacy MD5 behaviour for
 // everything else.
 func delegateV2(ctx *gin.Context) {
-	if !strings.EqualFold(ctx.Request.FormValue("sign_type"), "RSA") {
+	// A JSON request body is not visible to FormValue, so route it to V2 by
+	// content type; the V2 parser then requires RSA just like a form request.
+	if !epayv2.HasJSONContentType(ctx.Request) && !strings.EqualFold(ctx.Request.FormValue("sign_type"), "RSA") {
 		ctx.Next()
 		return
 	}

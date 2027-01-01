@@ -62,7 +62,7 @@ go test ./tests/contracts/epay ./tests/conformance/epay -count=1 -v
 | `transfer/proof` | `Transfer.php:94` | 复刻 `out_biz_no` 查 `biz_no` 列的上游缺陷 | `TestV2TransferProofQuirk` |
 | `transfer/balance` | `Transfer.php:119` | 可提现余额 | `TestV2TransferBalanceSuccessAndFailure` |
 
-公共规则：`pid+timestamp+sign`，`timestamp` ±300 秒，参数只读 POST 体（`ApiHelper.php:47`），签名错误统一 `-3`，未知路由 `-5`，重放拒绝，`api.php?s=` 与路径等价。证据：`TestV2RejectsBadSignature`、`TestV2RejectsMissingTimestamp`、`TestV2RejectsStaleTimestamp`、`TestV2RejectsReplay`、`TestV2RejectsUnknownRoute`、`TestV2RejectsGETParameters`、`TestV2ApiPhpSuffixMatchesPathDispatch`、`TestV2ApiPhpSuffixRejectsQueryOnlyParameters`。
+公共规则：`pid+timestamp+sign`，`timestamp` ±300 秒，参数默认只读 POST 表单体（`ApiHelper.php:47`），另接受扁平 JSON 请求体（GorixPay 扩展，见 D16），签名错误统一 `-3`，未知路由 `-5`，重放拒绝，`api.php?s=` 与路径等价。异常响应不签名，数组型业务失败仍签名。证据：`TestV2RejectsBadSignature`、`TestV2RejectsMissingTimestamp`、`TestV2RejectsStaleTimestamp`、`TestV2RejectsReplay`、`TestV2RejectsUnknownRoute`、`TestV2RejectsGETParameters`、`TestV2ApiPhpSuffixMatchesPathDispatch`、`TestV2ApiPhpSuffixRejectsQueryOnlyParameters`、`TestV2AcceptsJSONRequests`。
 
 ### 签名
 
@@ -160,6 +160,7 @@ V2 响应签名另由 PHP `openssl_verify` 独立验证：`TestV2ResponseSignatu
 | D13 | `act=query` 的 `type`/`account` 来自商户结算资料（`merchants.settle_type/settle_account`），未设置时 `0`/空串 | 对应上游 `pre_user.settle_id/account`，商户在「账户资料」里填；`username` 仍用登录名，上游是开户名 |
 | D14 | `notify_url` / `return_url` 缺协议时补 `https://` 后接受（`submit`、`mapi`、`pay/create` 三条入口一致） | 上游 `is_url()`（`functions.php:1529`）直接回「格式不正确」。商户把 `189.105.117.47` 或 `host/path` 填进「通知地址」是常见填法，报格式错他们改不对；补全后的值仍要过 `URLGuard` 的 SSRF 判断，安全性不变。见 `TestV1MapiNormalizesBareNotifyHost`、`TestCreateNormalizesBareHostCallback` |
 | D15 | 回调地址被拒时，提示按原因分开：缺协议、协议不支持、带账号密码、真内网各一句 | 上游只有一句「格式不正确」。起因是客户把公网 IP 填成裸地址，却被告知「不允许指向本机或内网地址」，完全无法自救 |
+| D16 | V2 额外接受 `application/json` 请求体（上游只认 `application/x-www-form-urlencoded` 的 `$_POST`） | 纯增量：JSON 标量按原值/原始字面值转成字符串后走同一套 canonical 签名、时间戳与重放规则；表单请求行为不变，便于 JSON 客户端按文档接入。见 `TestPayQueryAcceptsJSONRequests`、`TestPayCreateAcceptsJSONRequest`、`TestV2AcceptsJSONRequests`、`TestMalformedJSONRequestIsRejectedUnsigned` |
 
 ## 不在这一层验证的部分
 

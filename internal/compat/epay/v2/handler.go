@@ -2,7 +2,10 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,6 +30,9 @@ import (
 const (
 	// TimestampTolerance is the accepted clock skew for V2 requests.
 	TimestampTolerance = 300 * time.Second
+	// maxJSONRequestBytes bounds a JSON request body. Form bodies are already
+	// bounded by net/http's ParseForm limit (10 MiB).
+	maxJSONRequestBytes = 1 << 20
 )
 
 // PaymentStarter duplicates the orchestrator entry point so the V2 package keeps
@@ -215,11 +221,12 @@ func (service *Service) dispatch(ctx *gin.Context, target string) {
 		service.writeError(ctx, -5, "接口方法不存在")
 		return
 	}
-	if err := ctx.Request.ParseForm(); err != nil {
-		service.writeError(ctx, -4, "未传入任何参数")
+	values, apiErr := readRequestValues(ctx, target)
+	if apiErr != nil {
+		service.writeError(ctx, apiErr.code, apiErr.msg)
 		return
 	}
-	req, err := service.authenticate(ctx, target)
+	req, err := service.authenticate(ctx, target, values)
 	if err != nil {
 		service.writeError(ctx, err.code, err.msg)
 		return
@@ -227,8 +234,7 @@ func (service *Service) dispatch(ctx *gin.Context, target string) {
 	handler(service, req)
 }
 
-func (service *Service) authenticate(ctx *gin.Context, target string) (*request, *apiError) {
-	values := requestValues(ctx, target)
+func (service *Service) authenticate(ctx *gin.Context, target string, values map[string]string) (*request, *apiError) {
 	if len(values) == 0 {
 		return nil, errorf(-4, "未传入任何参数")
 	}
@@ -320,21 +326,95 @@ func requiresOnce(target string) bool {
 	return strings.HasPrefix(target, "transfer/")
 }
 
-// requestValues mirrors ApiHelper::verify(): parameters are read from the form
-// body only, never from the query string. Url query parameters are unsigned, so
-// honouring them would let an attacker inject business parameters into an
-// otherwise valid signature.
+// readRequestValues mirrors ApiHelper::verify(): parameters are read from the
+// POST body only, never from the query string. Url query parameters are
+// unsigned, so honouring them would let an attacker inject business parameters
+// into an otherwise valid signature.
+//
+// Upstream only understands application/x-www-form-urlencoded ($_POST). GorixPay
+// additionally accepts a flat JSON object (Content-Type: application/json) so
+// JSON clients can use the same signed payload: strings stay strings, numbers
+// keep their literal digits (so the canonical signature string is unchanged),
+// booleans become "1"/"0" and null becomes "". Nested arrays/objects are
+// rejected because they have no unambiguous canonical string form.
 //
 // pay/submit is the one documented exception: Pay.php:12-18 reads $_GET first and
 // falls back to $_POST, which is how link style integrations call it. Only for
 // that method are query parameters accepted (manifest: pay/submit.methods).
-func requestValues(ctx *gin.Context, target string) map[string]string {
+func readRequestValues(ctx *gin.Context, target string) (map[string]string, *apiError) {
+	request := ctx.Request
 	if target == "pay/submit" {
-		if query := ctx.Request.URL.Query(); query.Get("pid") != "" {
-			return firstValues(query, "")
+		if query := request.URL.Query(); query.Get("pid") != "" {
+			return firstValues(query, ""), nil
 		}
 	}
-	return firstValues(ctx.Request.PostForm, "s")
+	if HasJSONContentType(request) {
+		values, err := decodeJSONRequest(ctx)
+		if err != nil {
+			return nil, errorf(-4, "请求参数格式不正确")
+		}
+		return values, nil
+	}
+	if err := request.ParseForm(); err != nil {
+		return nil, errorf(-4, "未传入任何参数")
+	}
+	return firstValues(request.PostForm, "s"), nil
+}
+
+// HasJSONContentType reports whether the media type is application/json or a
+// +json structured syntax suffix, ignoring parameters such as charset. The
+// legacy /api/pay/{query,close} middleware uses it to route JSON requests to
+// the V2 dispatcher instead of the form-only V1 handler.
+func HasJSONContentType(request *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+	if err != nil {
+		return false
+	}
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+}
+
+// decodeJSONRequest turns a flat JSON object into the string map the canonical
+// signer and the handlers work with. json.Number keeps the exact digits the
+// client sent; converting through float64 here would drop precision and break
+// signatures for large integers.
+func decodeJSONRequest(ctx *gin.Context) (map[string]string, error) {
+	body := http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxJSONRequestBytes)
+	decoder := json.NewDecoder(body)
+	decoder.UseNumber()
+	var raw any
+	if err := decoder.Decode(&raw); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = errors.New("multiple JSON values")
+		}
+		return nil, err
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("JSON request body must be an object")
+	}
+	values := make(map[string]string, len(object))
+	for name, value := range object {
+		switch typed := value.(type) {
+		case string:
+			values[name] = typed
+		case json.Number:
+			values[name] = typed.String()
+		case bool:
+			if typed {
+				values[name] = "1"
+			} else {
+				values[name] = "0"
+			}
+		case nil:
+			values[name] = ""
+		default:
+			return nil, errors.New("JSON request values must be scalars")
+		}
+	}
+	return values, nil
 }
 
 // firstValues keeps the first value of every parameter, dropping the legacy

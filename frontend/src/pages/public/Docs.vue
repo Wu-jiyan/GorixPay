@@ -307,10 +307,8 @@ Content-Type: application/json
 const v2ResponseExample = `{
   "code": 0,
   "trade_no": "2026111322001489",
-  "out_trade_no": "ORDER20261113001",
-  "status": "pending",
   "pay_type": "qrcode",
-  "pay_info": "https://pay.example.com/qrcode/2026111322001489.png",
+  "pay_info": "https://qr.alipay.com/xxx",
   "timestamp": "1794556802",
   "sign_type": "RSA",
   "sign": "平台私钥对除 sign/sign_type 外全部字段的签名"
@@ -318,10 +316,7 @@ const v2ResponseExample = `{
 
 const v2FailExample = `{
   "code": -3,
-  "msg": "时间戳字段不正确",
-  "timestamp": "1794556802",
-  "sign_type": "RSA",
-  "sign": "即使失败响应也带平台签名"
+  "msg": "时间戳字段不正确"
 }`;
 
 const signStringExample =
@@ -663,7 +658,10 @@ func main() {
             <h2 class="doc-h2">协议形式</h2>
             <p class="doc-p">
               <code>/api/:class/:method</code>，同时兼容 <code>api.php?s=pay/query</code> 形式（等价同一 handler）。
-              请求与响应均为 JSON，金额单位为元（字符串或数字均可，服务端按分解析）。
+              请求体支持 <code>application/x-www-form-urlencoded</code>（与上游易支付一致）和
+              <code>application/json</code>（扁平 JSON 对象，GorixPay 扩展）：字段名相同，金额单位为元
+              （字符串或数字均可，服务端按分解析）。JSON 数字按原始字面值参与签名，布尔值转为 <code>1/0</code>，
+              <code>null</code> 转为空串，不支持嵌套数组/对象。响应为 <code>application/json</code>。
             </p>
             <div class="doc-code-pair">
               <div>
@@ -676,8 +674,11 @@ func main() {
               </div>
             </div>
             <n-alert type="info" :bordered="false" class="doc-alert">
-              所有 V2 响应（包括失败响应）都追加 <code>timestamp</code>、<code>sign_type:"RSA"</code>、<code>sign</code>，
-              其中 <code>sign</code> 是平台私钥对「除 sign / sign_type 外全部响应字段」的签名，商户必须验签后再信任内容。
+              方法正常返回数组时（成功响应，以及 <code>pay/close</code>、<code>pay/refund</code>、<code>transfer/*</code>
+              等返回负业务码的数组型业务失败）会追加 <code>timestamp</code>、<code>sign_type:"RSA"</code>、<code>sign</code>；
+              <code>sign</code> 是平台私钥对「除 sign / sign_type 外全部响应字段」的签名。抛异常类错误（参数不合法、
+              商户/签名/时间戳校验失败、重放、未知方法等）与上游易支付一致，只返回 <code>code</code> 和
+              <code>msg</code>，不带签名。请先按 <code>code</code> 判断结果，<strong>响应带 sign 时必须验签</strong>后再信任内容。
             </n-alert>
             <pre class="doc-code">{{ v2FailExample }}</pre>
 

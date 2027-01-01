@@ -4,6 +4,14 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.8] - 2027-01-01
+
+V2 协议文档与实现对齐：请求体新增 JSON 兼容，错误响应签名规则按上游口径写清楚。
+
+- **V2 兼容 JSON 与表单请求体**：`/api/{class}/{method}` 与 `api.php?s=` 在原有 `application/x-www-form-urlencoded` 之外接受 `application/json` 扁平对象（GorixPay 扩展，上游只认 `$_POST` 表单）。字符串按原值、数字保留原始字面值、布尔转 `1/0`、`null` 转空串后，走同一套 canonical RSA 签名、时间戳与重放校验；嵌套数组/对象、非法 JSON、超 1 MiB 请求体返回 `-4 请求参数格式不正确`。共享 `/api/pay/query|close` 的中间件改为按 JSON Content-Type 交给 V2 分发，JSON 请求不再落入只认表单的 V1 分支。原有表单请求行为不变。
+- **文档修正：失败响应签名口径**：按上游 `ApiHelper.php:26-35` 与 `Payment::echoJson` 的实际行为，方法正常返回数组时（`code=0` 成功响应，以及 `pay/close`、`pay/refund`、`transfer/*` 等以数组返回的负业务码失败）带 `timestamp`、`sign_type:"RSA"`、`sign`；抛异常类错误（参数不合法、商户/签名/时间戳校验失败、重放、未知方法等）为不签名的 `{code,msg}`。修正 `frontend/src/pages/public/Docs.vue` 的协议说明、失败示例与响应示例，`docs/epay-v2.md` 同步；错误响应行为没有修改，以保持与易支付上游一致。
+- 测试：`TestPayQueryAcceptsJSONRequests`、`TestPayCreateAcceptsJSONRequest`、`TestMalformedJSONRequestIsRejectedUnsigned`、`TestV2AcceptsJSONRequests`（覆盖 `/api/pay/query`、`api.php?s=pay/query`、`/api/pay/create` 的 JSON 请求与数字字段签名）。全量 `go test ./...` 通过。
+
 ## [2.4.7] - 2027-01-01
 
 修正 V2 `pay/create` 与 V1 `mapi.php` 对 `method=jump` 的处理：`jump` 只返回支付落地页地址，不再提前启动通道。

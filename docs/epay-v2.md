@@ -94,8 +94,15 @@ sign = base64( SHA256withRSA(canonical, private_key) )
 
 ## 4. V2 接口
 
-所有 V2 请求：`POST`（`pay/submit` 同时支持 GET），`Content-Type: application/x-www-form-urlencoded`，响应 `application/json`。
-所有 V2 响应：`code`（0 成功，<0 失败）、`msg`、`data...`、`timestamp`、`sign_type:"RSA"`、`sign`。
+所有 V2 请求：`POST`（`pay/submit` 同时支持 GET，GET 只读 query），响应始终为 `application/json`。请求体支持两种格式（字段名相同）：
+
+- `application/x-www-form-urlencoded`：与上游易支付一致（上游只认 `$_POST` 表单）。参数只从请求体读取，query 参数不参与签名（`pay/submit` 的 GET 链接是唯一例外）。
+- `application/json`：GorixPay 扩展，要求顶层是扁平 JSON 对象。字符串按原值、数字按原始字面值（如 `10001`、`29.90`）、布尔值转为 `"1"`/`"0"`、`null` 转为空串后，走同一套 canonical 签名；嵌套数组/对象不支持（返回 `-4`）。金额建议用字符串，避免不同 JSON 序列化器丢失尾零导致签名串不一致。
+
+所有 V2 响应都有 `code`（0 成功，<0 失败）和失败时的 `msg`，成功时按方法附带业务字段。签名范围按上游 `ApiHelper.php:26-35` 分两类：
+
+- **方法正常返回数组**（`code=0` 的成功响应，以及 `pay/close`、`pay/refund`、`transfer/*` 等以数组返回的负业务码失败）：追加 `timestamp`、`sign_type:"RSA"`、`sign`，`sign` 覆盖除 `sign/sign_type` 外的全部响应字段，商户必须验签。
+- **抛异常类错误**（参数缺失或非法、商户/签名/时间戳校验失败、重放、未知方法等）：与上游一致，只返回 `{"code":-N,"msg":"..."}`，不带 `timestamp/sign_type/sign`。请先按 `code` 判断结果；响应带 `sign` 时必须验签。
 
 ### 4.1 `pay/submit`
 

@@ -1,6 +1,8 @@
 package epayconformance
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -1135,4 +1137,103 @@ func TestV2PayCreateJumpReturnsLandingPage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// v2JSONValues turns an already-signed url.Values parameter set into the flat
+// JSON object shape and rewrites the named fields as JSON numbers. The digits
+// are unchanged, so the merchant signature over the string form must still
+// verify after the server decodes the JSON body.
+func v2JSONValues(t *testing.T, values url.Values, numeric ...string) map[string]any {
+	t.Helper()
+	payload := make(map[string]any, len(values))
+	for name, list := range values {
+		if len(list) > 0 {
+			payload[name] = list[0]
+		}
+	}
+	for _, name := range numeric {
+		if text, ok := payload[name].(string); ok {
+			payload[name] = json.Number(text)
+		}
+	}
+	return payload
+}
+
+func v2PostJSON(t *testing.T, env *environment, path string, payload map[string]any) map[string]any {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode JSON request: %v", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, env.url+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("build JSON request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json; charset=utf-8")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST JSON %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read JSON response: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("POST JSON %s = %d: %s", path, response.StatusCode, raw)
+	}
+	return decodeJSON(t, raw)
+}
+
+// TestV2AcceptsJSONRequests covers the JSON request format GorixPay documents in
+// addition to upstream's application/x-www-form-urlencoded. A signed JSON body
+// with numeric pid/timestamp/money must reach the same handlers and verify;
+// form requests keep working (all the other tests in this file use them).
+func TestV2AcceptsJSONRequests(t *testing.T) {
+	env := newEnvironment(t)
+
+	t.Run("pay-query", func(t *testing.T) {
+		tradeNo := env.createPaidOrder("v2-json-query")
+		values := v2Parameters(t, env, map[string]string{"trade_no": tradeNo})
+		body := v2PostJSON(t, env, "/api/pay/query", v2JSONValues(t, values, "pid", "timestamp"))
+		v2ExpectOK(t, env, body)
+		if body["trade_no"] != tradeNo || body["status"] != json.Number("1") {
+			t.Fatalf("JSON query response: %v", body)
+		}
+	})
+
+	t.Run("pay-query-api-php-suffix", func(t *testing.T) {
+		tradeNo := env.createPaidOrder("v2-json-query-suffix")
+		values := v2Parameters(t, env, map[string]string{"trade_no": tradeNo})
+		body := v2PostJSON(t, env, "/api.php?s=pay/query", v2JSONValues(t, values, "pid", "timestamp"))
+		v2ExpectOK(t, env, body)
+		if body["trade_no"] != tradeNo {
+			t.Fatalf("JSON api.php query response: %v", body)
+		}
+	})
+
+	t.Run("pay-create-jump", func(t *testing.T) {
+		outTradeNo := "v2-json-create-" + randomSuffix(t)
+		values := v2Parameters(t, env, map[string]string{
+			"out_trade_no": outTradeNo, "money": "0.10", "name": "json create",
+			"clientip": "127.0.0.1", "notify_url": "https://merchant.example/notify",
+			"type": "alipay", "method": "jump",
+		})
+		body := v2PostJSON(t, env, "/api/pay/create", v2JSONValues(t, values, "pid", "timestamp", "money"))
+		v2ExpectOK(t, env, body)
+		if body["pay_type"] != "jump" {
+			t.Fatalf("pay_type = %v, want jump: %v", body["pay_type"], body)
+		}
+		tradeNo := mustString(t, body["trade_no"])
+		if want := "http://127.0.0.1/pay/submit/" + tradeNo + "/"; body["pay_info"] != want {
+			t.Fatalf("pay_info = %v, want %s", body["pay_info"], want)
+		}
+		var count int64
+		if err := env.app.DB().Model(&paymentmodel.Order{}).Where("out_trade_no = ? AND amount = ?", outTradeNo, 10).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("orders created from JSON = %d, want 1", count)
+		}
+	})
 }
