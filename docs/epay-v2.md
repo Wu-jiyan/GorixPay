@@ -119,7 +119,15 @@ sign = base64( SHA256withRSA(canonical, private_key) )
 }
 ```
 
-`pay_type` 取值：`jump`、`qrcode`、`urlscheme`、`html`、`jsapi`、`app`、`scan`、`wxplugin`、`wxapp`。`pay_info` 在 `jump/qrcode/urlscheme` 下为 URL，其他类型为对象。
+`pay_type` 取值：`jump`、`qrcode`、`urlscheme`、`html`、`jsapi`、`app`、`scan`、`wxplugin`、`wxapp`。`pay_info` **始终是字符串**：`jump/qrcode/urlscheme` 下是 URL，其他类型是参数对象的 JSON 字符串（上游 `Payment::echoJson` 对非标量 `pay_info` 做 `json_encode`，`Payment.php:238-240`），SDK 按字符串读取后再自行解析。
+
+**`method=jump`（或 `device=jump` 强制 jump）**：与上游 `Pay.php:521-524` 一致，此时不会当场启动支付通道，而是直接签名返回：
+
+```json
+{"code":0,"trade_no":"...","pay_type":"jump","pay_info":"https://站点/pay/submit/{trade_no}/","timestamp":"...","sign_type":"RSA","sign":"..."}
+```
+
+买家打开 `pay_info` 指向的 `/pay/submit/{trade_no}/` 落地页时才加载通道支付页并启动支付。因此只接受 `pay_type=jump` 的客户端（如 new-api RSA 下单）拿到的是可直接跳转的 URL，不会拿到通道自己的 `qrcode`。不带 `method`/`method=web` 时仍和以前一样当场启动通道，返回通道的 `pay_type`（`qrcode`、`jump`、`urlscheme` 等）。V1 `mapi.php` 的 `method=jump` 同样不启动通道，返回的 `payurl` 指向该落地页。
 
 ### 4.3 `pay/query`
 

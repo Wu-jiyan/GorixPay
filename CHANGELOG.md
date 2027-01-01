@@ -4,6 +4,15 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.7] - 2027-01-01
+
+修正 V2 `pay/create` 与 V1 `mapi.php` 对 `method=jump` 的处理：`jump` 只返回支付落地页地址，不再提前启动通道。
+
+- **`method=jump` / `device=jump` 不启动通道**：与上游 `Pay.php:521-524`、`Pay.php:304` 一致，V2 `pay/create` 建单后直接签名返回 `code=0`、`pay_type="jump"`、`pay_info="{站点}/pay/submit/{trade_no}/"`；V1 `mapi.php` 返回扁平的 `payurl`（同样指向 `/pay/submit/{trade_no}/`）与别名 `pay_type/pay_info`。此前会当场调用通道，支付宝/微信等原生通道返回 `pay_type=qrcode`，导致只接受 `jump` 的客户端（如 new-api 的 RSA 充值）报 `unsupported pay_type "qrcode"`。买家打开落地页时才由通道页面启动支付，落地页会按通道返回二维码/跳转页；`pay/submit`、无 `method` 或 `method=web` 的行为不变。
+- **V2 `pay_info` 统一为字符串**：对照上游 `Payment::echoJson`（`Payment.php:238-240`）对非标量 `pay_info` 做 `json_encode`；`jsapi`/`app` 等结构化参数现在序列化为 JSON 字符串后再签名，SDK 按字符串读取即可。V1 扁平字段不受影响。
+- 测试：单元测试覆盖 `method=jump`、`device=jump` 覆盖 `jsapi` 时返回 `jump` 与正确落地页、不产生支付尝试、订单保持待支付；`pay/create` 的 JSAPI 结构化 `pay_info` 为可解析的 JSON 字符串；V1 `mapi.php` 的 `method=jump` 与 `device=jump` 返回落地页 `payurl` 且订单未启动。真进程 conformance 用例（`TestV2PayCreateJumpReturnsLandingPage`、`TestV1MapiScanAndDeviceHints`）另断言落地页 `/pay/submit/{trade_no}/` 可实际跳转到通道支付页。
+- 文档：`docs/epay-v2.md` 补充 `method=jump` 响应示例、`pay_info` 类型与触发时机；`docs/epay-compat-matrix.md` 更新 `pay/create` 行并记录偏差 18、19。
+
 ## [2.4.6] - 2026-12-25
 
 汇付斗拱部分退款兼容，退款界面按剩余可退金额操作。

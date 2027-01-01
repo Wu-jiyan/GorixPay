@@ -50,7 +50,7 @@ go test ./tests/contracts/epay ./tests/conformance/epay -count=1 -v
 | 方法 | 上游 | 关键契约 | 证据 |
 | --- | --- | --- | --- |
 | `pay/submit` | `Pay.php:8` | GET/POST 均可，渲染 HTML | `TestV2PaySubmitRedirects`、`TestV2PaySubmitRejectsBadAmount` |
-| `pay/create` | `Pay.php:263` | 成功 `code=0` + `pay_type/pay_info` + 签名；失败不签名 | `TestV2PayCreateSuccessSigned`、`TestV2PayCreateFailureUnsigned` |
+| `pay/create` | `Pay.php:263` | 成功 `code=0` + `pay_type/pay_info` + 签名；失败不签名；`method=jump`（含 `device=jump`）不启动通道，直返 `pay_type=jump` 与 `/pay/submit/{trade_no}/` 落地页；非标量 `pay_info` 序列化为 JSON 字符串 | `TestV2PayCreateSuccessSigned`、`TestV2PayCreateFailureUnsigned`、`TestV2PayCreateJumpReturnsLandingPage`、`TestPayCreateSerializesStructuredPayInfoAsJSONString` |
 | `pay/query` | `Pay.php:535` | 条件字段过滤，响应签名可验 | `TestV2PayQuerySignedEnvelope`、`TestV2PayQueryMissingSelectorRejected` |
 | `pay/close` | `Pay.php:622` | `code=0` | `TestV2PayCloseSuccessAndFailure` |
 | `pay/refund` | `Pay.php:559` | 退款成功/超额/未支付 | `TestV2PayRefundSuccessAndFailures` |
@@ -136,6 +136,8 @@ V2 响应签名另由 PHP `openssl_verify` 独立验证：`TestV2ResponseSignatu
 | 15 | `method`/`device`/`sub_openid`/`auth_code`/`is_applet` 完全没解析 | `Pay.php:296-321`、`functions.php:553-575`（`getScanPayType`） | 解析并复刻语义：`device=jump` 覆盖 method、qq/wechat/alipay/app 归一为 mobile、`method=scan` 按付款码前两位推钱包（25-30 支付宝、10-15 微信、91 QQ、62 银行、01 数币）、jsapi 必填 `sub_openid`、scan 必填 `auth_code`。证据：`TestV1MapiScanAndDeviceHints`、`TestV2PayCreateMethodHints` |
 | 16 | 付款人身份（`sub_openid`）不落库，JSAPI 从收银台发起时拿不到 openid | `Pay.php:425` 写 `pre_order.buyer` | 新增 `payment_orders.buyer`（迁移 `000015`），插件请求的 `Extra` 带 `sub_openid/sub_appid/auth_code/is_applet/method/device` |
 | 17 | `act=query` 的 `type`/`account` 恒为 `0`/空串 | `api.php:28` 读 `pre_user.settle_id/account` | 新增商户结算资料（迁移 `000016`）：`merchants.settle_type/settle_account`，商户中心可填，`act=query` 与 `merchant/info` 实时反映 |
+| 18 | `pay/create` 与 `mapi.php` 忽略 `method=jump`：当场启动通道，原生渠道返回 `pay_type=qrcode`，只接受 `jump` 的客户端（如 new-api RSA 下单）报 `unsupported pay_type "qrcode"` | `Pay.php:521-524`、`Pay.php:304`（`device=jump` 强制 jump） | `method=jump`/`device=jump` 不再启动通道：V2 签名返回 `pay_type=jump`、`pay_info={站点}/pay/submit/{trade_no}/`；V1 `mapi.php` 返回 `payurl` 指向同一落地页；买家打开落地页才由通道页面启动支付。补 `TestV2PayCreateJumpReturnsLandingPage`、`TestPayCreateJumpReturnsLandingURLWithoutStartingChannel`、`TestV1MapiScanAndDeviceHints` |
+| 19 | V2 结构化 `pay_info`（jsapi/app 等）直接返回 JSON 对象 | `Payment.php:238-240` 对数组 `pay_info` 做 `json_encode` | V2 `pay_info` 统一为字符串：对象/数组序列化为 JSON 字符串后再参与签名，SDK 可按上游口径字符串读取。补 `TestPayCreateSerializesStructuredPayInfoAsJSONString` |
 
 ## 有意保留的偏差
 

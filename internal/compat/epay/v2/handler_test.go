@@ -27,6 +27,7 @@ import (
 	"gorixpay/internal/platform/config"
 	"gorixpay/internal/platform/database"
 	"gorixpay/internal/platform/secret"
+	pluginpayment "gorixpay/internal/plugin/payment"
 	"gorixpay/internal/transfer"
 
 	"github.com/gin-gonic/gin"
@@ -65,6 +66,7 @@ func newTestEnv(t *testing.T, name string, starter PaymentStarter) *testEnv {
 	}
 	if err := db.AutoMigrate(
 		&identitymodel.Merchant{}, &identitymodel.MerchantCredential{}, &paymentmodel.Order{},
+		&paymentmodel.Attempt{},
 		&financemodel.Refund{}, &ledgermodel.Account{}, &ledgermodel.Balance{}, &ledgermodel.Transaction{},
 		&ledgermodel.Entry{}, &ledgermodel.Freeze{}, &transfer.Order{}, &RequestNonce{}, &PlatformSetting{},
 	); err != nil {
@@ -366,5 +368,107 @@ func TestWriteOrderErrorSurfacesPolicyRejection(t *testing.T) {
 	}
 	if payload["code"] != float64(-1) || payload["msg"] != "请先完成实名认证" {
 		t.Fatalf("payload: %v", payload)
+	}
+}
+
+// TestPayCreateJumpReturnsLandingURLWithoutStartingChannel pins Pay.php:521-524
+// and :304: method=jump — including a jump device forcing it — answers the
+// pay/submit landing URL and does not call the channel starter. Starting the
+// plugin here exposes its native action (qrcode for Alipay/WeChat) as pay_type,
+// which jump-only clients such as new-api's RSA checkout reject.
+func TestPayCreateJumpReturnsLandingURLWithoutStartingChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields map[string]string
+	}{
+		{name: "method-jump", fields: map[string]string{"type": "alipay", "method": "jump"}},
+		{name: "device-jump-overrides-jsapi", fields: map[string]string{"type": "alipay", "method": "jsapi", "device": "jump"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A starter that would fail the request if it were called.
+			env := newTestEnv(t, "v2-create-jump-"+tc.name, stubStarter{err: channelrouter.ErrNoAvailableChannel})
+			fields := map[string]string{
+				"out_trade_no": "ORDER-JUMP-" + tc.name, "notify_url": "https://merchant.example/notify",
+				"name": "jump order", "money": "1.00", "clientip": "127.0.0.1",
+			}
+			for key, value := range tc.fields {
+				fields[key] = value
+			}
+			response := env.post("/api/pay/create", env.signedForm(fields))
+			if response.Code != http.StatusOK {
+				t.Fatalf("status: %d %s", response.Code, response.Body.String())
+			}
+			payload := verifySignedResponse(t, response.Body.Bytes(), env.platformPEM)
+			if payload["code"] != float64(0) {
+				t.Fatalf("code: %v body=%s", payload["code"], response.Body.String())
+			}
+			tradeNo, _ := payload["trade_no"].(string)
+			if tradeNo == "" {
+				t.Fatalf("trade_no missing: %v", payload)
+			}
+			if payload["pay_type"] != "jump" {
+				t.Fatalf("pay_type = %v, want jump (Pay.php:521-524)", payload["pay_type"])
+			}
+			want := "https://pay.example/pay/submit/" + tradeNo + "/"
+			if payload["pay_info"] != want {
+				t.Fatalf("pay_info = %v, want %s", payload["pay_info"], want)
+			}
+			var order paymentmodel.Order
+			if err := env.db.Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
+				t.Fatal(err)
+			}
+			if order.Status != paymentmodel.StatusPending {
+				t.Fatalf("order status = %s, want pending: jump create must not start the channel", order.Status)
+			}
+			var attempts int64
+			if err := env.db.Model(&paymentmodel.Attempt{}).Where("order_id = ?", order.ID).Count(&attempts).Error; err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 0 {
+				t.Fatalf("payment attempts = %d, want 0", attempts)
+			}
+		})
+	}
+}
+
+// TestPayCreateSerializesStructuredPayInfoAsJSONString pins Payment.php:238-240:
+// a non-scalar pay_info is json_encode()d before response signing, so SDKs that
+// type pay_info as a string can read JSAPI/app parameter objects.
+func TestPayCreateSerializesStructuredPayInfoAsJSONString(t *testing.T) {
+	env := newTestEnv(t, "v2-create-jsapi-payinfo", stubStarter{result: paymentorchestrator.Result{
+		Action: pluginpayment.Action{
+			Type: pluginpayment.ActionJSAPI,
+			Data: map[string]string{
+				"appId": "wx1234567890", "timeStamp": "1767225600", "nonceStr": "n1",
+				"package": "prepay_id=wx1", "signType": "RSA", "paySign": "sig",
+			},
+		},
+	}})
+	fields := map[string]string{
+		"out_trade_no": "ORDER-JSAPI-PAYINFO", "notify_url": "https://merchant.example/notify",
+		"name": "jsapi order", "money": "0.50", "type": "wxpay", "method": "jsapi",
+		"sub_openid": "oUpF8uMuAJO_M2pxb1Q9zNjWeS6o", "clientip": "127.0.0.1",
+	}
+	response := env.post("/api/pay/create", env.signedForm(fields))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", response.Code, response.Body.String())
+	}
+	payload := verifySignedResponse(t, response.Body.Bytes(), env.platformPEM)
+	if payload["code"] != float64(0) {
+		t.Fatalf("code: %v body=%s", payload["code"], response.Body.String())
+	}
+	if payload["pay_type"] != "jsapi" {
+		t.Fatalf("pay_type = %v, want jsapi", payload["pay_type"])
+	}
+	text, ok := payload["pay_info"].(string)
+	if !ok {
+		t.Fatalf("pay_info type = %T, want a JSON string (Payment.php:238-240)", payload["pay_info"])
+	}
+	var params map[string]string
+	if err := json.Unmarshal([]byte(text), &params); err != nil {
+		t.Fatalf("pay_info is not valid JSON: %q: %v", text, err)
+	}
+	if params["appId"] != "wx1234567890" || params["paySign"] != "sig" || params["package"] != "prepay_id=wx1" {
+		t.Fatalf("decoded pay_info = %v", params)
 	}
 }

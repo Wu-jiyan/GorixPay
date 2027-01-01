@@ -1329,12 +1329,38 @@ func TestV1MapiScanAndDeviceHints(t *testing.T) {
 
 	t.Run("jump-device-overrides-jsapi", func(t *testing.T) {
 		// Pay.php:304: device=jump forces method=jump, so the jsapi sub_openid
-		// requirement no longer applies.
-		status, body := env.form("/mapi.php", env.signedValues("V1-JUMP-"+randomSuffix(t), map[string]string{
+		// requirement no longer applies, and Pay.php:521-524 answers the
+		// pay/submit landing page instead of starting the channel.
+		id := "V1-JUMP-" + randomSuffix(t)
+		status, body := env.form("/mapi.php", env.signedValues(id, map[string]string{
 			"type": "alipay", "method": "jsapi", "device": "jump",
 		}))
 		if status != http.StatusOK || intOf(t, body["code"]) != 1 {
 			t.Fatalf("jump device = %d %v", status, body)
+		}
+		tradeNo := mustString(t, body["trade_no"])
+		if got, want := mustString(t, body["payurl"]), "http://127.0.0.1/pay/submit/"+tradeNo+"/"; got != want {
+			t.Fatalf("payurl = %q, want %q (Pay.php:523)", got, want)
+		}
+		if order := findOrder(id); order.Status != paymentmodel.StatusPending {
+			t.Fatalf("jump order status = %q, want pending: the channel must not be started", order.Status)
+		}
+	})
+
+	t.Run("method-jump-returns-landing-page", func(t *testing.T) {
+		id := "V1-JUMP-METHOD-" + randomSuffix(t)
+		status, body := env.form("/mapi.php", env.signedValues(id, map[string]string{
+			"type": "alipay", "method": "jump",
+		}))
+		if status != http.StatusOK || intOf(t, body["code"]) != 1 {
+			t.Fatalf("method jump = %d %v", status, body)
+		}
+		tradeNo := mustString(t, body["trade_no"])
+		if got, want := mustString(t, body["payurl"]), "http://127.0.0.1/pay/submit/"+tradeNo+"/"; got != want {
+			t.Fatalf("payurl = %q, want %q (Pay.php:523)", got, want)
+		}
+		if order := findOrder(id); order.Status != paymentmodel.StatusPending {
+			t.Fatalf("jump order status = %q, want pending: the channel must not be started", order.Status)
 		}
 	})
 }

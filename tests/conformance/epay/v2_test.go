@@ -1071,3 +1071,68 @@ func TestV2PayCreateMethodHints(t *testing.T) {
 		v2ExpectOK(t, env, body)
 	})
 }
+
+// TestV2PayCreateJumpReturnsLandingPage covers Pay.php:521-524 and Pay.php:304:
+// method=jump (also forced by device=jump) answers pay_type=jump with the
+// pay/submit landing URL and does NOT start the channel yet. Before this was
+// implemented the plugin ran immediately, so a native channel returned
+// pay_type=qrcode. Jump-only clients such as new-api's RSA checkout reject any
+// other pay_type ("unsupported pay_type \"qrcode\"").
+func TestV2PayCreateJumpReturnsLandingPage(t *testing.T) {
+	env := newEnvironment(t)
+	for _, tc := range []struct {
+		name   string
+		fields map[string]string
+	}{
+		{name: "method-jump", fields: map[string]string{"type": "alipay", "method": "jump"}},
+		{name: "device-jump-overrides-jsapi", fields: map[string]string{"type": "alipay", "method": "jsapi", "device": "jump"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outTradeNo := "v2-jump-landing-" + tc.name + "-" + randomSuffix(t)
+			fields := map[string]string{
+				"out_trade_no": outTradeNo, "money": "0.10", "name": "jump landing",
+				"clientip": "127.0.0.1", "notify_url": "https://merchant.example/notify",
+			}
+			for key, value := range tc.fields {
+				fields[key] = value
+			}
+			body := v2Post(t, env, "/api/pay/create", v2Parameters(t, env, fields))
+			v2ExpectOK(t, env, body)
+			if body["pay_type"] != "jump" {
+				t.Fatalf("pay_type = %v, want jump (Pay.php:521-524): %v", body["pay_type"], body)
+			}
+			tradeNo := mustString(t, body["trade_no"])
+			// The conformance harness configures HTTP.PublicURL=http://127.0.0.1.
+			want := "http://127.0.0.1/pay/submit/" + tradeNo + "/"
+			if body["pay_info"] != want {
+				t.Fatalf("pay_info = %v, want %s (Pay.php:523)", body["pay_info"], want)
+			}
+
+			// No channel may have been started: the order stays pending and has
+			// no payment attempt. Upstream starts it only when the landing page
+			// is opened (Plugin::loadForPay).
+			var order paymentmodel.Order
+			if err := env.app.DB().Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+				t.Fatalf("load order: %v", err)
+			}
+			if order.TradeNo != tradeNo {
+				t.Fatalf("order trade_no = %q, want %q", order.TradeNo, tradeNo)
+			}
+			if order.Status != paymentmodel.StatusPending {
+				t.Fatalf("order status = %q, want pending: jump must not start the channel", order.Status)
+			}
+			var attempts int64
+			if err := env.app.DB().Model(&paymentmodel.Attempt{}).Where("order_id = ?", order.ID).Count(&attempts).Error; err != nil {
+				t.Fatalf("count attempts: %v", err)
+			}
+			if attempts != 0 {
+				t.Fatalf("payment attempts = %d, want 0 before the landing page is opened", attempts)
+			}
+
+			// The returned landing URL is live and leads to the channel page.
+			if location := env.redirect("/pay/submit/" + tradeNo + "/"); !strings.Contains(location, "/pay/alipay/"+tradeNo+"/") {
+				t.Fatalf("submit landing redirect = %q, want the alipay channel page", location)
+			}
+		})
+	}
+}

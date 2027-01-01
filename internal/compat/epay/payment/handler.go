@@ -115,12 +115,21 @@ func (handler *Handler) mapi(ctx *gin.Context) {
 		ctx.JSON(http.StatusOK, gin.H{"code": -1, "msg": rejection})
 		return
 	}
-	action, startErr := handler.startPayment(ctx, order, options)
-	if startErr != nil {
-		// Epay/includes/lib/Payment.php:283-291 answers code -2 when the channel
-		// itself refused or failed; parameter problems stay at -1/-3.
-		ctx.JSON(http.StatusOK, gin.H{"code": -2, "msg": "支付通道请求失败"})
-		return
+	var action pluginpayment.Action
+	if options.Method == "jump" {
+		// Pay.php:521-524: method=jump (also forced by device=jump, Pay.php:304)
+		// returns the pay/submit landing page without starting the channel. The
+		// landing page starts it when the buyer opens the URL.
+		action = pluginpayment.Action{Type: pluginpayment.ActionJump, URL: handler.submitURL(order.TradeNo)}
+	} else {
+		var startErr error
+		action, startErr = handler.startPayment(ctx, order, options)
+		if startErr != nil {
+			// Epay/includes/lib/Payment.php:283-291 answers code -2 when the channel
+			// itself refused or failed; parameter problems stay at -1/-3.
+			ctx.JSON(http.StatusOK, gin.H{"code": -2, "msg": "支付通道请求失败"})
+			return
+		}
 	}
 	payload := handler.actionFields(order.TradeNo, order.PaymentType, action)
 	// The flat upstream fields above are the contract. pay_type/pay_info stay as
@@ -494,6 +503,12 @@ func ParseAmount(value string) (int64, error) {
 
 func (handler *Handler) cashierURL(tradeNo string) string {
 	return handler.siteURL + "/cashier.php?trade_no=" + tradeNo
+}
+
+// submitURL is the landing page upstream answers for method=jump
+// (Epay/includes/lib/api/Pay.php:523: $siteurl.'pay/submit/'.$trade_no.'/').
+func (handler *Handler) submitURL(tradeNo string) string {
+	return handler.siteURL + "/pay/submit/" + tradeNo + "/"
 }
 
 // payURL is the link a buyer should be sent to for one order: straight to the

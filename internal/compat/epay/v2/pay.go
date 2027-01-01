@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -61,6 +62,21 @@ func (service *Service) payCreate(req *request) {
 	order, _, err := service.deps.Orders.Create(req.context(), command)
 	if err != nil {
 		service.writeOrderError(req, command.OutTradeNo, err)
+		return
+	}
+	// Pay.php:521-524: with method=jump (also forced by device=jump, Pay.php:304)
+	// upstream answers the pay/submit landing page straight away and does NOT
+	// start the channel here. The landing page later loads the channel payment
+	// page. Starting the plugin here instead would leak the channel's own action
+	// (for native channels a QR code) into pay_type, which breaks jump-only
+	// clients such as new-api's RSA checkout.
+	if options.Method == "jump" {
+		service.writeJSON(req.ctx, map[string]any{
+			"code":     0,
+			"trade_no": order.TradeNo,
+			"pay_type": "jump",
+			"pay_info": service.submitURL(order.TradeNo),
+		})
 		return
 	}
 	action := pluginpayment.Action{Type: pluginpayment.ActionJump, URL: service.cashierURL(order.TradeNo)}
@@ -621,12 +637,30 @@ func (service *Service) cashierURL(tradeNo string) string {
 	return service.siteURL + "/cashier.php?trade_no=" + tradeNo
 }
 
+// submitURL is the landing page upstream builds for a jump create
+// (Pay.php:523: $siteurl.'pay/submit/'.$trade_no.'/'). It starts the channel
+// when the buyer opens it and renders the channel-specific payment page.
+func (service *Service) submitURL(tradeNo string) string {
+	return service.siteURL + "/pay/submit/" + tradeNo + "/"
+}
+
 func epayAction(action pluginpayment.Action) (string, any) {
 	switch action.Type {
 	case pluginpayment.ActionJump, pluginpayment.ActionQRCode, pluginpayment.ActionURLScheme:
 		return string(action.Type), action.URL
 	default:
-		return string(action.Type), action.Data
+		if text, ok := action.Data.(string); ok {
+			return string(action.Type), text
+		}
+		// Payment::echoJson (Payment.php:238-240) runs json_encode() on a
+		// non-scalar pay_info before returning it. SDKs decode pay_info as a
+		// string, so nested parameters (JSAPI, app, …) must be serialized here
+		// instead of being emitted as a raw JSON object.
+		encoded, err := json.Marshal(action.Data)
+		if err != nil {
+			return string(action.Type), fmt.Sprint(action.Data)
+		}
+		return string(action.Type), string(encoded)
 	}
 }
 
