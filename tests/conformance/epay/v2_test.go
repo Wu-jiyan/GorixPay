@@ -1139,6 +1139,58 @@ func TestV2PayCreateJumpReturnsLandingPage(t *testing.T) {
 	}
 }
 
+// TestV2PayCreateJumpLandingPageAcceptsPost reproduces the real browser flow
+// behind the "页面不存在" report: new-api's payment form helper submits a POST
+// to the jump URL returned by pay/create (even when it has no form fields).
+// Upstream pay.php reads $_GET['s'] regardless of the HTTP method, but GorixPay
+// only registered GET for the payment pages, so the POST fell through to the
+// SPA fallback and rendered the Vue NotFound page. A POST to the landing page
+// must redirect to the channel page and render it, just like GET.
+func TestV2PayCreateJumpLandingPageAcceptsPost(t *testing.T) {
+	env := newEnvironment(t)
+	outTradeNo := "v2-jump-post-" + randomSuffix(t)
+	create := v2Post(t, env, "/api/pay/create", v2Parameters(t, env, map[string]string{
+		"out_trade_no": outTradeNo, "money": "0.10", "name": "jump post",
+		"clientip": "127.0.0.1", "notify_url": "https://merchant.example/notify",
+		"type": "alipay", "method": "jump", "device": "pc",
+	}))
+	v2ExpectOK(t, env, create)
+	tradeNo := mustString(t, create["trade_no"])
+	landing := mustString(t, create["pay_info"])
+	if !strings.HasSuffix(landing, "/pay/submit/"+tradeNo+"/") {
+		t.Fatalf("pay_info = %q, want the /pay/submit landing URL", landing)
+	}
+
+	// Browser form submission: POST to the landing URL with an empty body.
+	status, headers, raw := v2Send(t, env, http.MethodPost, "/pay/submit/"+tradeNo+"/", nil)
+	if status != http.StatusFound {
+		t.Fatalf("POST landing page status=%d, want 302 to the channel page; body starts %q", status, raw)
+	}
+	location := headers.Get("Location")
+	if want := "http://127.0.0.1/pay/alipay/" + tradeNo + "/"; location != want {
+		t.Fatalf("POST landing location=%q, want %q", location, want)
+	}
+
+	// Following the redirect (a GET) renders the channel payment page. The SPA
+	// NotFound page would contain "页面不存在" and the SPA mount point.
+	status, _, page := v2Send(t, env, http.MethodGet, "/pay/alipay/"+tradeNo+"/", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET channel page status=%d: %s", status, page)
+	}
+	if strings.Contains(string(page), "页面不存在") || strings.Contains(string(page), `<div id="app">`) {
+		t.Fatalf("channel page fell through to the SPA NotFound page: %.300s", page)
+	}
+	if !strings.Contains(string(page), tradeNo) {
+		t.Fatalf("channel page does not reference the order: %.300s", page)
+	}
+
+	// A POST straight to the channel page is also accepted (same upstream rule).
+	status, _, direct := v2Send(t, env, http.MethodPost, "/pay/alipay/"+tradeNo+"/", nil)
+	if status != http.StatusOK || strings.Contains(string(direct), "页面不存在") {
+		t.Fatalf("POST channel page status=%d, want the rendered payment page", status)
+	}
+}
+
 // v2JSONValues turns an already-signed url.Values parameter set into the flat
 // JSON object shape and rewrites the named fields as JSON numbers. The digits
 // are unchanged, so the merchant signature over the string form must still

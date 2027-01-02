@@ -4,6 +4,14 @@
 
 `v2.0.0` 于 2026-11-13 打上第一个 tag，下面是这个版本的全部内容。之前的两个 commit 是内部开发阶段，没有对外发过。
 
+## [2.4.9] - 2027-01-02
+
+支付落地页与通道支付页同时接受 GET/POST，修掉表单 POST 落入 SPA 404 的问题。
+
+- **页面路由改为 GET + POST**：`/pay/submit/:trade_no/`、`/pay/checkpay/:trade_no/`、`/pay/return/:trade_no/`、`/pay/ok/:trade_no/` 以及全部 `/pay/{channel}/:trade_no/` 页面（`alipay`、`wxpay`、`alipayjs`、`wxwappay` 等）都同时注册 GET 和 POST。上游 `pay.php` 通过 rewrite 后的 `$_GET['s']` 取页面名，不检查 HTTP 方法，所以表单 POST 到支付页在易支付下本来就是可用路径。
+- **修复“页面不存在 / 页面建设中”**：部分客户端（new-api 的支付表单助手、或旧构建的前端）即使参数为空也会向跳转 URL 提交一个 POST 表单。原先路由只注册 GET，POST 落入 `serveSPA` 的 NoRoute；`serveSPA` 把请求路径改成 `/`、返回前端入口，Vue Router 匹配不到 `/pay/submit/...` 就渲染 NotFound 页。现在 POST 会被正确交给支付页处理器：302 到通道页并渲染二维码/跳转页；未知订单仍返回服务端 404「订单不存在」，不再伪装成 SPA 页面。
+- 测试：`internal/compat/epay/page` 新增 `TestPaymentPagesAcceptPost`（POST 落地页 302、POST 通道页渲染 200、未知订单 404）；conformance 新增 `TestV2PayCreateJumpLandingPageAcceptsPost`，真进程覆盖 `pay/create method=jump` → 落地页 POST 302 → 通道页 GET 200，以及直接 POST 通道页。
+
 ## [2.4.8] - 2027-01-01
 
 V2 协议文档与实现对齐：请求体新增 JSON 兼容，错误响应签名规则按上游口径写清楚。

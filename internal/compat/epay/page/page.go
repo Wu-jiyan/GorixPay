@@ -83,10 +83,21 @@ func Register(router *gin.Engine, db *gorm.DB, siteURL string, signer Signer, op
 	for _, option := range options {
 		option(handler)
 	}
-	router.GET("/pay/submit/:trade_no/", handler.submit)
-	router.GET("/pay/checkpay/:trade_no/", handler.checkpay)
-	router.GET("/pay/return/:trade_no/", handler.returnToMerchant)
-	router.GET("/pay/ok/:trade_no/", handler.ok)
+	// Upstream's pay.php reads $_GET['s'] after a rewrite and does not care which
+	// HTTP method carried the request, so a browser form that POSTs to a
+	// payment-page URL still lands on the page. Register both methods: some
+	// SDKs/clients (e.g. new-api's payment form helper, which submits a form
+	// even when it has no fields) POST to the jump URL returned by pay/create.
+	// A GET-only route would send that POST into the SPA fallback, which renders
+	// the "页面不存在" page instead of starting the payment.
+	anyMethod := func(path string, handle gin.HandlerFunc) {
+		router.GET(path, handle)
+		router.POST(path, handle)
+	}
+	anyMethod("/pay/submit/:trade_no/", handler.submit)
+	anyMethod("/pay/checkpay/:trade_no/", handler.checkpay)
+	anyMethod("/pay/return/:trade_no/", handler.returnToMerchant)
+	anyMethod("/pay/ok/:trade_no/", handler.ok)
 	router.GET("/submit2.php", handler.submit2)
 	// Upstream serves one private payment page per channel entry point:
 	// /pay/wxpay/{trade_no}/ shows the scan page, /pay/wxjspay/ the in-WeChat
@@ -95,7 +106,7 @@ func Register(router *gin.Engine, db *gorm.DB, siteURL string, signer Signer, op
 	// method it was written for.
 	for name := range channelPageFuncs {
 		pageName := name
-		router.GET("/pay/"+pageName+"/:trade_no/", func(ctx *gin.Context) {
+		anyMethod("/pay/"+pageName+"/:trade_no/", func(ctx *gin.Context) {
 			handler.channelPage(ctx, pageName)
 		})
 	}

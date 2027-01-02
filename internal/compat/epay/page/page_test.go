@@ -228,6 +228,63 @@ func TestChannelPageRendersScanPageOnDesktop(t *testing.T) {
 	}
 }
 
+func callPagePost(t *testing.T, router *gin.Engine, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, target, nil)
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// TestPaymentPagesAcceptPost pins the method handling of upstream pay.php: it
+// reads $_GET['s'] and does not care which HTTP method carried the request. A
+// client that submits a form to the jump URL returned by pay/create (new-api's
+// payment form helper does exactly that, even with no fields) sends a POST.
+// A GET-only route used to fall into the SPA fallback, whose NotFound page
+// showed "页面不存在" instead of starting the payment.
+func TestPaymentPagesAcceptPost(t *testing.T) {
+	starter := &stubStarter{action: pluginpayment.Action{Type: pluginpayment.ActionQRCode, URL: "https://qr.example/pay/1"}}
+	router, db := newPageRouter(t, WithStarter(starter))
+	order := model.Order{ID: "order-post", TradeNo: "T-POST", OutTradeNo: "OUT-POST", Status: model.StatusPending,
+		Name: "POST 支付", Amount: 500, PaymentType: "alipay"}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// POST /pay/submit/{trade_no}/ lands on the channel page just like GET.
+	submit := callPagePost(t, router, "/pay/submit/T-POST/")
+	if submit.Code != http.StatusFound {
+		t.Fatalf("POST pay/submit status=%d body=%s", submit.Code, submit.Body.String())
+	}
+	location := submit.Header().Get("Location")
+	if location != "https://pay.example/pay/alipay/T-POST/" {
+		t.Fatalf("POST pay/submit location=%q", location)
+	}
+
+	// POST /pay/alipay/{trade_no}/ starts the channel and renders the scan page
+	// instead of the SPA's NotFound page.
+	page := callPagePost(t, router, "/pay/alipay/T-POST/")
+	if page.Code != http.StatusOK {
+		t.Fatalf("POST channel page status=%d body=%s", page.Code, page.Body.String())
+	}
+	body := page.Body.String()
+	if !strings.Contains(body, "<svg") || !strings.Contains(body, "T-POST") {
+		t.Fatalf("POST channel page did not render the payment page: %s", body)
+	}
+	if strings.Contains(body, "页面不存在") || strings.Contains(body, "<div id=\"app\">") {
+		t.Fatalf("POST channel page fell through to the SPA: %s", body)
+	}
+	if starter.started != 1 {
+		t.Fatalf("starter calls=%d, want 1", starter.started)
+	}
+
+	// Unknown orders still get the real 404 page, not the SPA.
+	missing := callPagePost(t, router, "/pay/submit/NO-SUCH-ORDER/")
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "订单不存在") {
+		t.Fatalf("POST unknown order status=%d body=%s", missing.Code, missing.Body.String())
+	}
+}
+
 // TestChannelPageKeepsMobileBuyerOnThePage pins the upstream rule that a phone
 // never gets bounced to an off-site url: Epay renders wxpay_wap / alipay_h5 with
 // the code, a button for the app and a copyable link, because a 微信 H5 url is
